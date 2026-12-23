@@ -57,7 +57,7 @@ A sortable Home Assistant flex-table-card example is in `examples/recordings-das
 
 After updating the integration and restarting Home Assistant, register this dashboard resource once under **Settings → Dashboards → Resources → Add resource** (advanced mode may be necessary):
 
-- URL: `/tvmosaic_monitor/recordings-card.js?v=0.5.3`
+- URL: `/tvmosaic_monitor/recordings-card.js?v=0.5.4`
 - Type: JavaScript module
 
 Add a manual dashboard card using [examples/management-dashboard.yaml](examples/management-dashboard.yaml):
@@ -221,3 +221,10 @@ One primary Play button, a resume checkbox only when a stored position exists, a
 ## Version 0.5.3: explicit playback paths
 
 Two prominent launch buttons replace the ambiguous single Play button: **Nativ / LAN** provides the unmodified original stream (direct link for VLC/Kodi by default), while **Transcodiert / In App** plays server-transcoded HLS directly in Home Assistant (720p by default). Advanced options allow a different HLS resolution, a native browser playback attempt when the browser supports the source format, or an optional configured HA media player as the native destination. No new player library or codec is bundled. Native playback in the browser is not guaranteed. The resume checkbox applies to embedded playback, not external links; live external sessions require the dialog to remain open. The existing card YAML is unchanged. Set the module resource to `/tvmosaic_monitor/recordings-card.js?v=0.5.3`.
+
+
+## Version 0.5.4: one table, including Live TV
+
+Use just one card, `mode: unified`, instead of stacking it with a separate Live TV card. Four independent category filters show running recordings (green), planned recordings (blue), stored recordings (normal text colour) and Live TV (orange). With no saved preference, only running and planned recordings are visible. Category visibility is remembered in the local browser storage per configured server entry; storage unavailability falls back to the defaults. This is a per-browser/device preference, not synced between devices. Destructive checkbox selections are never persisted.
+
+Live TV is queried only while its category is enabled. Current programme, EPG progress, following programme and its start time are shown in the shared sortable/searchable table. Live rows never have destructive actions or selection checkboxes and are kept distinct even if a channel and recording have identical IDs. Live playback continues to use the existing playback API, not the recording playback or resume APIs. If Live TV loading fails, the recording list stays available and the error is displayed separately. Standalone legacy card modes, including `mode: live`, remain supported. Update the frontend module resource to `/tvmosaic_monitor/recordings-card.js?v=0.5.4`, and remove the separate Live TV dashboard card if present.

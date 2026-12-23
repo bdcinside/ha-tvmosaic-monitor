@@ -21,7 +21,9 @@ const registry=new Map();
 // An old dashboard script may already have registered the legacy card.
 class OldRecordingCard extends Element {}
 registry.set('tvmosaic-recordings-card',OldRecordingCard);
+const preferences=new Map();
 const context={
+  localStorage:{getItem:key=>preferences.get(key)??null,setItem:(key,value)=>preferences.set(key,value)},
   HTMLElement:Element,
   customElements:{get:name=>registry.get(name), define:(name,cls)=>registry.set(name,cls)},
   window:{location:{origin:'http://homeassistant.local:8123'}},
@@ -73,7 +75,7 @@ const css=card.shadowRoot.find(el=>el.tag==='style').textContent;
 assert.ok(css.includes('height:auto;min-height:0;padding:0;border:0'));
 assert.ok(css.includes('td button.row-action{color:var(--error-color,#b3261e);font-weight:700}'));
 assert.ok(css.includes('width:13px;height:13px;min-width:0;min-height:0;padding:0'));
-assert.ok(card.shadowRoot.find(el=>el.textContent==='Karte v0.5.3'));
+assert.ok(card.shadowRoot.find(el=>el.textContent==='Karte v0.5.4'));
 card.rows=[
   {id:'a',title:'Serie',channel:'TV',start:Math.floor(Date.now()/1000)+600,can_cancel:true},
   {id:'b',title:'Film',channel:'TV',start:Math.floor(Date.now()/1000)+1200,can_cancel:true}
@@ -177,6 +179,12 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   await unified.load();
   assert.deepEqual(readCalls,[['list','delete'],['list','cancel']]);
   assert.equal(unified.rows.length,4);
+  const filter=kind=>unified.shadowRoot.find(el=>el.attributes['data-kind']===kind);
+  assert.deepEqual([...unified.visibleKinds],['active','planned']);
+  assert.equal(unified.shadowRoot.find(el=>el.tag==='tbody').children.length,3,'Initial view hides archive and live');
+  assert.equal(filter('archive').attributes['aria-pressed'],'false');
+  assert.equal(filter('live').attributes['aria-pressed'],'false');
+  await unified.toggleKind('archive');
   const displayed=unified.shadowRoot.find(el=>el.tag==='tbody').children;
   assert.equal(displayed.map(el=>el.className).join(','),'kind-active,kind-planned,kind-planned,kind-archive');
   assert.equal(displayed[0].find(el=>el.tag==='input').disabled,true);
@@ -207,7 +215,6 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   checkKeyboardIsolation(unifiedSearch);
   unifiedSearch.value='läuft';unifiedSearch.dispatch('input');
   assert.equal(unified.shadowRoot.find(el=>el.tag==='tbody').children.length,1);
-  const filter=kind=>unified.shadowRoot.find(el=>el.attributes['data-kind']===kind);
   assert.equal(filter('active').attributes['aria-pressed'],'true');
   assert.equal(filter('planned').textContent,'✓ Geplant (2)');
   assert.equal(filter('archive').textContent,'✓ Gespeichert (1)');
@@ -225,7 +232,7 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   filter('planned').dispatch('click');
   assert.equal(unified.selected.size,0);
   assert.equal(unified.shadowRoot.find(el=>el.tag==='tbody').children.length,0);
-  assert.ok(unified.shadowRoot.find(el=>el.textContent==='Mindestens eine Aufnahmekategorie einblenden.'));
+  assert.ok(unified.shadowRoot.find(el=>el.textContent==='Mindestens eine Aufnahmekategorie oder Live-TV einblenden.'));
   filter('archive').dispatch('click');
   assert.equal(unified.shadowRoot.find(el=>el.tag==='tbody').children.length,1);
   assert.equal(unified.selected.size,0,'Re-enabling a category must not restore hidden destructive selections');
@@ -235,6 +242,74 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   assert.equal(filter('active').attributes['aria-pressed'],'false');
   assert.equal(filter('planned').attributes['aria-pressed'],'false');
   assert.equal(unified.shadowRoot.find(el=>el.tag==='tbody').children.length,1);
+  // Persist the category filters, not any dangerous checkbox selection.
+  const reopened=new Card();
+  reopened.setConfig({mode:'unified',cellspacing:2});
+  assert.deepEqual([...reopened.visibleKinds],['archive']);
+  assert.equal(reopened.selected.size,0);
+  const otherServer=new Card();
+  otherServer.setConfig({mode:'unified',entry_id:'different-server'});
+  assert.deepEqual([...otherServer.visibleKinds],['active','planned']);
+  // Mixed rows: channel ID deliberately collides with timer and recording IDs.
+  const mergedCalls=[];
+  unified._hass={states:{}};
+  unified.media=async(action,extra={})=>{
+    mergedCalls.push([action,extra]);
+    if(action==='live')return {epg_available:true,rows:[
+      {id:'same',channel_number:1,channel:'Das Erste',title:'Aktuell',start:now-600,end:now+1200,duration_seconds:1800,next_title:'Danach',next_start:now+1200},
+      {id:'locked',channel_number:2,channel:'Gesperrt',title:'Gesperrte Sendung',locked:true}
+    ]};
+    if(action==='open')return {session:'merged-live',path:'/api/tvmosaic_monitor/playback/token/key',url:'http://192.168.2.50:9270/live'};
+    return {};
+  };
+  await unified.toggleKind('live');
+  const mixed=unified.shadowRoot.find(el=>el.tag==='tbody').children;
+  assert.equal(mixed.map(r=>r.className).join(','),'kind-archive,kind-live,kind-live');
+  assert.equal(filter('live').textContent,'✓ Live-TV (2)');
+  assert.ok(unified.columns().some(c=>c[0]==='next_title'));
+  assert.ok(mixed[1].find(el=>el.textContent==='Danach'));
+  assert.equal(mixed[1].find(el=>el.tag==='input'),undefined);
+  assert.equal(mixed[1].find(el=>el.textContent==='Löschen'),undefined);
+  assert.equal(mixed[1].find(el=>el.textContent==='Abbrechen'),undefined);
+  assert.equal(mixed[1].find(el=>el.textContent==='Stoppen'),undefined);
+  assert.equal(mixed[2].find(el=>el.textContent==='▶ Live').disabled,true);
+  unified.progressCache.set('same',{position:1800,at:Date.now()});
+  assert.equal(unified.playbackSeconds(unified.rows.find(r=>r.kind==='live')),null,'Channel IDs cannot access recording resume positions');
+  assert.ok(unified.percent(unified.rows.find(r=>r.kind==='live'))<50,'Live rows show elapsed EPG progress, not the recording position');
+  const mixedCheck=unified.shadowRoot.find(el=>el.attributes['aria-label']==='Alle verfügbaren Aufnahmen dieser Seite auswählen');
+  mixedCheck.checked=true;mixedCheck.dispatch('change');
+  assert.deepEqual([...unified.selected],['archive:same']);
+  const mixedLive=unified.shadowRoot.find(el=>el.className==='kind-live');
+  mixedLive.find(el=>el.textContent==='ⓘ Info').dispatch('click');
+  const mixedInfo=unified.shadowRoot.find(el=>el.className==='info-dialog');
+  assert.equal(mixedInfo.find(el=>el.textContent==='Gespeicherte Position'),undefined);
+  assert.ok(mixedInfo.find(el=>el.textContent?.includes(' · Danach')));
+  mixedInfo.find(el=>el.attributes['aria-label']==='Info schließen').dispatch('click');
+  unified.shadowRoot.find(el=>el.className==='kind-live').find(el=>el.textContent==='▶ Live').dispatch('click');
+  const mixedDialog=unified.shadowRoot.find(el=>el.className==='player-dialog');mixedDialog.isConnected=true;
+  mixedDialog.find(el=>el.textContent==='▶ Nativ / LAN').dispatch('click');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(mergedCalls.find(c=>c[0]==='open')[1].kind,'live');
+  assert.equal(mergedCalls.find(c=>c[0]==='open')[1].ids[0],'same');
+  mixedDialog.find(el=>el.attributes['aria-label']==='Live-Wiedergabe beenden').dispatch('click');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(mergedCalls.find(c=>c[0]==='close')[1].session,'merged-live');
+  const reopenedMixed=new Card();reopenedMixed.setConfig({mode:'unified'});
+  assert.deepEqual([...reopenedMixed.visibleKinds],['archive','live']);
+  // Live failure is isolated, recordings remain available for management.
+  unified.media=async(action)=>{if(action==='live')throw Error('offline');return {}};
+  await unified.load();
+  assert.ok(unified.shadowRoot.find(el=>el.textContent==='Live-TV konnte nicht geladen werden: offline'));
+  assert.equal(unified.shadowRoot.find(el=>el.tag==='tbody').children.length,1);
+  await unified.toggleKind('live');
+  assert.equal(unified.visibleKinds.has('live'),false);
+  assert.ok(!unified.columns().some(c=>c[0]==='next_title'));
+  assert.equal(unified.shadowRoot.find(el=>el.textContent==='Live-TV konnte nicht geladen werden: offline'),undefined);
+  // An explicit empty filter set is a valid preference, not the default.
+  await unified.toggleKind('archive');
+  const emptyFilters=new Card();emptyFilters.setConfig({mode:'unified'});
+  assert.equal(emptyFilters.visibleKinds.size,0);
+  await unified.toggleKind('archive');
   const liveCard=new Card();
   liveCard.setConfig({mode:'live',cellspacing:2});
   liveCard._hass={states:{}};
@@ -311,5 +386,5 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   unified.serverInfo={...unified.serverInfo,free_gib:null};unified.render();
   assert.equal(unified.shadowRoot.find(el=>el.className==='storage-fill'),undefined,'Unknown storage values do not generate a misleading gauge');
   assert.ok(unified.shadowRoot.find(el=>el.tag==='style').textContent.includes('.info-dialog{width:75vw;max-width:75vw'));
-  console.log('Recording card: version alias, active mode, multi-selection, keyboard isolation, moved confirmation, safe cancellation, stable search, unified rows, collision-safe selection, programme info, category filters, hidden-selection safety refresh persistence, live listing, explicit playback, session release server header, storage warning thresholds top-right info closure and simplified playback defaults verified.');
+  console.log('Unified Live TV, persisted category visibility, collision-safe playback, live failure isolation, and recording card: version alias, active mode, multi-selection, keyboard isolation, moved confirmation, safe cancellation, stable search, unified rows, collision-safe selection, programme info, category filters, hidden-selection safety refresh persistence, live listing, explicit playback, session release server header, storage warning thresholds top-right info closure and simplified playback defaults verified.');
 })().catch(err=>{console.error(err);process.exitCode=1});

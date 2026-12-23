@@ -199,5 +199,118 @@ class RecordingTest(unittest.TestCase):
             self.assertIsNone(client._recordings[0].post_roll_seconds)
         asyncio.run(run())
 
+
+class EPGTrackerTest(unittest.TestCase):
+    def test_request_is_not_completion(self):
+        tracker = api.EPGTracker()
+        tracker.observe({"a": "idle"}, 1000)
+        tracker.begin_request(1010)
+        self.assertEqual(tracker.feedback().status, "requesting")
+        tracker.complete_request(True, 1011)
+        self.assertEqual(tracker.feedback().status, "awaiting_scan")
+        self.assertEqual(tracker.feedback().request_result, "accepted")
+        self.assertIsNone(tracker.feedback().last_finished)
+        tracker.observe({"a": "idle"}, 1612)
+        self.assertEqual(tracker.feedback().status, "completion_unconfirmed")
+        self.assertIsNone(tracker.feedback().last_finished)
+
+    def test_explicit_finish(self):
+        tracker = api.EPGTracker()
+        tracker.observe({"a": "idle"}, 1000)
+        tracker.begin_request(1010)
+        tracker.complete_request(True, 1011)
+        tracker.observe({"a": "epg_scanning"}, 1020)
+        self.assertEqual(tracker.feedback().active_tuners, ("a",))
+        self.assertEqual(tracker.feedback().last_started, 1020)
+        changed = tracker.observe({"a": "epg_scan_finished"}, 1040)
+        self.assertTrue(changed)
+        self.assertEqual(tracker.feedback().status, "scan_finished")
+        self.assertEqual(tracker.feedback().last_finished, 1040)
+        self.assertEqual(tracker.feedback().last_ended, 1040)
+        self.assertFalse(tracker.observe({"a": "epg_scan_finished"}, 1050))
+        self.assertEqual(tracker.feedback().last_finished, 1040)
+
+    def test_scan_disappears_without_confirmation(self):
+        tracker = api.EPGTracker()
+        tracker.observe({"a": "epg_scanning"}, 1000)
+        tracker.observe({"a": "idle"}, 1020)
+        self.assertEqual(tracker.feedback().status, "scan_ended_unconfirmed")
+        self.assertEqual(tracker.feedback().last_ended, 1020)
+        self.assertIsNone(tracker.feedback().last_finished)
+
+    def test_multi_tuner_partial_completion(self):
+        tracker = api.EPGTracker()
+        tracker.observe({"a": "epg_scanning", "b": "epg_scanning"}, 1000)
+        tracker.observe({"a": "epg_scan_finished", "b": "epg_scanning"}, 1020)
+        self.assertEqual(tracker.feedback().status, "scanning")
+        self.assertIsNone(tracker.feedback().last_finished)
+        tracker.observe({"a": "epg_scan_finished", "b": "idle"}, 1040)
+        self.assertEqual(tracker.feedback().status, "scan_ended_unconfirmed")
+        self.assertIsNone(tracker.feedback().last_finished)
+        tracker.observe({"a": "epg_scan_finished", "b": "epg_scan_finished"}, 1060)
+        self.assertEqual(tracker.feedback().status, "scan_finished")
+        self.assertEqual(tracker.feedback().last_finished, 1060)
+
+    def test_old_finished_flag_not_new_confirmation(self):
+        tracker = api.EPGTracker()
+        tracker.observe({"a": "epg_scan_finished"}, 1000)
+        tracker.begin_request(1010)
+        tracker.complete_request(True, 1012)
+        tracker.observe({"a": "epg_scan_finished"}, 1030)
+        self.assertEqual(tracker.feedback().status, "awaiting_scan")
+        self.assertIsNone(tracker.feedback().last_finished)
+
+    def test_short_scan_event(self):
+        tracker = api.EPGTracker()
+        tracker.observe({"a": "idle"}, 1000)
+        tracker.observe({"a": "epg_scan_finished"}, 1010)
+        self.assertEqual(tracker.feedback().last_finished, 1010)
+        self.assertIsNone(tracker.feedback().last_started)
+
+    def test_failed_request(self):
+        tracker = api.EPGTracker()
+        tracker.begin_request(1010)
+        tracker.complete_request(False, 1011)
+        self.assertEqual(tracker.feedback().request_result, "failed")
+        self.assertEqual(tracker.feedback().status, "request_failed")
+        self.assertIsNone(tracker.feedback().last_accepted)
+
+    def test_restart_does_not_invent_finish(self):
+        old = api.EPGTracker()
+        old.observe({"a": "epg_scanning"}, 1000)
+        restored = api.EPGTracker()
+        restored.restore(old.stored())
+        restored.observe({"a": "epg_scan_finished"}, 2000)
+        self.assertEqual(restored.feedback().status, "completion_unconfirmed")
+        self.assertEqual(restored.feedback().last_started, 1000)
+        self.assertIsNone(restored.feedback().last_finished)
+
+
+class MetadataTest(unittest.TestCase):
+    def test_metadata_and_recording_duration(self):
+        raw = api.parse_xml("<recordings><recording><recording_id>r</recording_id><schedule_id>s</schedule_id><program><name>Test</name><start_time>1700000100</start_time><duration>3600</duration><year>2021</year><repeat/><premiere>false</premiere><subname>Episode</subname><season_num>3</season_num><episode_num>4</episode_num><hdtv/><cat_drama/><is_repeat_record/><is_record_conflict/></program></recording></recordings>")
+        rules = api.parse_xml("<schedules><schedule><schedule_id>s</schedule_id><active>true</active><margine_after>300</margine_after><margine_before>120</margine_before><priority>1</priority></schedule></schedules>")
+        r = api.parse_recordings(raw, rules, None, None)[0]
+        self.assertEqual(r.duration_seconds, 3600)
+        self.assertEqual(r.recording_duration_seconds, 4020)
+        self.assertEqual(r.recording_start, 1699999980)
+        self.assertEqual(r.production_year, 2021)
+        self.assertEqual(r.broadcast_type, "repeat")
+        self.assertEqual(r.genre, "drama")
+        self.assertEqual((r.season, r.episode), (3, 4))
+        self.assertTrue(r.series_recording)
+        self.assertTrue(r.hd)
+        self.assertTrue(r.conflict)
+        self.assertEqual(r.priority, 1)
+
+    def test_missing_metadata_not_invented(self):
+        raw = api.parse_xml("<recordings><recording><program><name>Test</name><start_time>1700000100</start_time><duration>3600</duration></program></recording></recordings>")
+        r = api.parse_recordings(raw, None, None, None)[0]
+        self.assertIsNone(r.production_year)
+        self.assertEqual(r.broadcast_type, "unmarked")
+        self.assertIsNone(r.conflict)
+        self.assertIsNone(r.series_recording)
+        self.assertIsNone(r.recording_duration_seconds)
+
 if __name__ == "__main__":
     unittest.main()

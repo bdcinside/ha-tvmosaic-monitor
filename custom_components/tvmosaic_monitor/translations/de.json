@@ -87,6 +87,47 @@
       },
       "recordings_14d": {
         "name": "Aufnahmen nächste 4 Wochen"
+      },
+      "epg_status": {
+        "name": "EPG Status",
+        "state": {
+          "not_observed": "Kein Scan beobachtet",
+          "requesting": "Anfrage wird gesendet",
+          "awaiting_scan": "Anforderung bestätigt, warte auf Scan",
+          "scanning": "Scan läuft (beobachtet)",
+          "scan_finished": "Beobachteter Scan abgeschlossen",
+          "scan_ended_unconfirmed": "Scan nicht mehr aktiv, Abschluss unbestätigt",
+          "completion_unconfirmed": "Abschluss nicht beobachtbar",
+          "request_failed": "Anfrage fehlgeschlagen oder unbestätigt"
+        }
+      },
+      "epg_request_result": {
+        "name": "EPG Anfrageergebnis",
+        "state": {
+          "not_requested": "Noch nicht angefordert",
+          "requesting": "Anfrage läuft",
+          "accepted": "Anforderung bestätigt",
+          "failed": "Anfrage fehlgeschlagen oder unbestätigt",
+          "unconfirmed": "Unterbrochen, Bestätigung unbekannt"
+        }
+      },
+      "epg_last_requested": {
+        "name": "EPG letzte Anforderung"
+      },
+      "epg_last_accepted": {
+        "name": "EPG letzte Bestätigung"
+      },
+      "epg_last_started": {
+        "name": "EPG letzter Scanbeginn"
+      },
+      "epg_last_ended": {
+        "name": "EPG letztes Scanende"
+      },
+      "epg_last_finished": {
+        "name": "EPG letzter bestätigter Scanabschluss"
+      },
+      "epg_scanning_tuners": {
+        "name": "EPG scannt Tuner"
       }
     },
     "button": {

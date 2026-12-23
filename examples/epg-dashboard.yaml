@@ -1,0 +1,28 @@
+# Entity IDs are based on the German installation; check Settings > Devices & services
+# > TV Mosaic Monitor if Home Assistant generated different IDs.
+type: vertical-stack
+cards:
+  - type: button
+    entity: button.wohnzimmer_tv_mosaic_refresh_epg
+    name: EPG aktualisieren
+    icon: mdi:television-guide
+    icon_height: 32px
+    tap_action:
+      action: perform-action
+      perform_action: button.press
+      target:
+        entity_id: button.wohnzimmer_tv_mosaic_refresh_epg
+  - type: entities
+    title: EPG Aktualisierung
+    show_header_toggle: false
+    entities:
+      - entity: sensor.wohnzimmer_tv_mosaic_epg_status
+        name: Beobachteter Scanstatus
+      - entity: sensor.wohnzimmer_tv_mosaic_epg_anfrageergebnis
+        name: API-Anfrage
+      - entity: sensor.wohnzimmer_tv_mosaic_epg_letzte_anforderung
+      - entity: sensor.wohnzimmer_tv_mosaic_epg_letzte_bestatigung
+      - entity: sensor.wohnzimmer_tv_mosaic_epg_letzter_scanbeginn
+      - entity: sensor.wohnzimmer_tv_mosaic_epg_letztes_scanende
+      - entity: sensor.wohnzimmer_tv_mosaic_epg_letzter_bestatigter_scanabschluss
+      - entity: sensor.wohnzimmer_tv_mosaic_epg_scannt_tuner

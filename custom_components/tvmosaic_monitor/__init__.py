@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from datetime import timedelta
 
 from homeassistant.config_entries import ConfigEntry
@@ -10,6 +11,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.helpers.storage import Store
 
 from .api import APIError, AuthError, TVMosaicClient
 from .const import DOMAIN, UPDATE_INTERVAL
@@ -25,10 +27,29 @@ class TVMosaicCoordinator(DataUpdateCoordinator):
             update_interval=timedelta(seconds=UPDATE_INTERVAL),
         )
         self.client = client
+        self._epg_store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.epg")
+        self._stored_epg = None
+
+    async def async_restore_epg(self):
+        self.client.epg.restore(await self._epg_store.async_load())
+        self._stored_epg = self.client.epg.stored()
+
+    def _save_epg_state(self):
+        data = self.client.epg.stored()
+        if data != self._stored_epg:
+            self._stored_epg = data
+            self._epg_store.async_delay_save(self.client.epg.stored, 1)
+
+    def publish_epg_feedback(self):
+        self._save_epg_state()
+        if self.data is not None:
+            self.async_set_updated_data(replace(self.data, epg=self.client.epg.feedback()))
 
     async def _async_update_data(self):
         try:
-            return await self.client.snapshot()
+            snapshot = await self.client.snapshot()
+            self._save_epg_state()
+            return replace(snapshot, epg=self.client.epg.feedback())
         except AuthError as exc:
             raise ConfigEntryAuthFailed(str(exc)) from exc
         except APIError as exc:
@@ -42,6 +63,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         data.get(CONF_USERNAME, ""), data.get(CONF_PASSWORD, ""),
     )
     coordinator = TVMosaicCoordinator(hass, entry, client)
+    await coordinator.async_restore_epg()
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

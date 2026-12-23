@@ -87,6 +87,47 @@
       },
       "recordings_14d": {
         "name": "Upcoming recordings 4 weeks"
+      },
+      "epg_status": {
+        "name": "EPG status",
+        "state": {
+          "not_observed": "No scan observed",
+          "requesting": "Sending request",
+          "awaiting_scan": "Request accepted; awaiting scan",
+          "scanning": "Scan observed",
+          "scan_finished": "Observed scan explicitly finished",
+          "scan_ended_unconfirmed": "Scan no longer observed; completion unconfirmed",
+          "completion_unconfirmed": "Completion not observable",
+          "request_failed": "Request failed or unconfirmed"
+        }
+      },
+      "epg_request_result": {
+        "name": "EPG request result",
+        "state": {
+          "not_requested": "Not requested",
+          "requesting": "Request in progress",
+          "accepted": "Request accepted",
+          "failed": "Request failed or unconfirmed",
+          "unconfirmed": "Interrupted; acknowledgement unknown"
+        }
+      },
+      "epg_last_requested": {
+        "name": "EPG last requested"
+      },
+      "epg_last_accepted": {
+        "name": "EPG last accepted"
+      },
+      "epg_last_started": {
+        "name": "EPG last scan start"
+      },
+      "epg_last_ended": {
+        "name": "EPG last scan end"
+      },
+      "epg_last_finished": {
+        "name": "EPG last confirmed scan finish"
+      },
+      "epg_scanning_tuners": {
+        "name": "EPG scanning tuners"
       }
     },
     "button": {

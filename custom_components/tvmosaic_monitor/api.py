@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import time
 from xml.etree import ElementTree as ET
 
@@ -28,6 +28,7 @@ REQUEST_ROOTS = {
 RECORDINGS_REFRESH_SECONDS = 300
 RECORDINGS_HORIZON_DAYS = 28
 RECORDINGS_HORIZON_SECONDS = RECORDINGS_HORIZON_DAYS * 24 * 60 * 60
+EPG_CONFIRMATION_SECONDS = 600
 
 
 class APIError(Exception):
@@ -123,6 +124,149 @@ class Recording:
     post_roll_seconds: int | None
     recording_end: int | None
     margin_source: str
+    duration_seconds: int = 0
+    pre_roll_seconds: int | None = None
+    recording_start: int | None = None
+    recording_duration_seconds: int | None = None
+    production_year: int | None = None
+    broadcast_type: str = "unmarked"
+    genre: str | None = None
+    episode_title: str | None = None
+    season: int | None = None
+    episode: int | None = None
+    series_recording: bool | None = None
+    hd: bool | None = None
+    conflict: bool | None = None
+    priority: int | None = None
+
+
+@dataclass(frozen=True)
+class EPGFeedback:
+    status: str = "not_observed"
+    request_result: str = "not_requested"
+    last_requested: float | None = None
+    last_accepted: float | None = None
+    last_started: float | None = None
+    last_finished: float | None = None
+    last_ended: float | None = None
+    active_tuners: tuple[str, ...] = ()
+
+
+class EPGTracker:
+    """Track only observable tuner states, never infer global EPG success."""
+
+    def __init__(self):
+        self.status = "not_observed"
+        self.request_result = "not_requested"
+        self.last_requested = None
+        self.last_accepted = None
+        self.last_started = None
+        self.last_finished = None
+        self.last_ended = None
+        self._previous: dict[str, str] | None = None
+        self._running: set[str] = set()
+        self._participants: set[str] = set()
+        self._completed: set[str] = set()
+
+    def feedback(self) -> EPGFeedback:
+        return EPGFeedback(
+            self.status, self.request_result, self.last_requested, self.last_accepted,
+            self.last_started, self.last_finished, self.last_ended, tuple(sorted(self._running)),
+        )
+
+    def stored(self) -> dict:
+        data = asdict(self.feedback())
+        data.pop("active_tuners")
+        return data
+
+    def restore(self, data: dict | None) -> None:
+        if not isinstance(data, dict):
+            return
+        for key in ("last_requested", "last_accepted", "last_started", "last_finished", "last_ended"):
+            value = data.get(key)
+            if isinstance(value, (int, float)) and 0 < value < 32503680000:
+                setattr(self, key, value)
+        result = data.get("request_result")
+        if result in ("not_requested", "accepted", "failed", "unconfirmed"):
+            self.request_result = result
+        elif result == "requesting":
+            self.request_result = "unconfirmed"
+        # A previous scan may have ended while HA was offline. Do not claim completion.
+        previous = data.get("status")
+        if previous in ("scan_finished", "scan_ended_unconfirmed", "completion_unconfirmed",
+                        "request_failed", "not_observed"):
+            self.status = previous
+        elif previous == "awaiting_scan" and self.request_result == "accepted":
+            self.status = "awaiting_scan"
+        elif previous in ("scanning", "requesting", "awaiting_scan"):
+            self.status = "completion_unconfirmed"
+
+    def begin_request(self, now: float) -> None:
+        self.last_requested = now
+        self.request_result = "requesting"
+        if not self._running:
+            self.status = "requesting"
+
+    def complete_request(self, accepted: bool, now: float) -> None:
+        self.request_result = "accepted" if accepted else "failed"
+        if accepted:
+            self.last_accepted = now
+        if self._running:
+            self.status = "scanning"
+        elif accepted:
+            # Don't overwrite a new explicit finish observed while the command was in flight.
+            if self.status not in ("scan_finished", "scan_ended_unconfirmed") or self.last_ended is None or self.last_ended < (self.last_requested or now):
+                self.status = "awaiting_scan"
+        else:
+            self.status = "request_failed"
+
+    def observe(self, statuses: dict[str, str], now: float) -> bool:
+        """Return True when a scan ended, for an immediate recording list refresh."""
+        running = {key for key, status in statuses.items() if status == "epg_scanning"}
+        finished = {
+            key for key, status in statuses.items()
+            if status == "epg_scan_finished"
+            and self._previous is not None
+            and key in self._previous
+            and self._previous[key] != "epg_scan_finished"
+        }
+        was_running = bool(self._running)
+        self._previous = dict(statuses)
+        self._running = running
+        if running:
+            if not was_running:
+                self._participants = set()
+                self._completed = set()
+                self.last_started = now
+            self._participants.update(running)
+            self._completed.difference_update(running)
+            self._completed.update(finished - running)
+            self.status = "scanning"
+            return False
+        if was_running:
+            self.last_ended = now
+            self._completed.update(finished)
+            if self._participants and self._participants <= self._completed:
+                self.status = "scan_finished"
+                self.last_finished = now
+            else:
+                self.status = "scan_ended_unconfirmed"
+            return True
+        if finished:
+            # Short scans may start and finish between two polls. Require a new
+            # finished transition, not an old persistent flag after startup.
+            self._completed.update(finished)
+            if self.status == "scan_ended_unconfirmed" and self._participants:
+                if not self._participants <= self._completed:
+                    return False
+            self.last_finished = now
+            self.last_ended = now
+            self.status = "scan_finished"
+            return True
+        if self.status == "awaiting_scan" and self.last_accepted is not None:
+            if now - self.last_accepted >= EPG_CONFIRMATION_SECONDS:
+                self.status = "completion_unconfirmed"
+        return False
 
 
 @dataclass(frozen=True)
@@ -133,6 +277,7 @@ class Snapshot:
     total_space: int | None
     avail_space: int | None
     recordings: tuple[Recording, ...] | None = None
+    epg: EPGFeedback = EPGFeedback()
 
 
 def parse_tuners(root: ET.Element) -> tuple[Tuner, ...]:
@@ -166,6 +311,38 @@ def parse_detail(root: ET.Element, tuner: Tuner) -> Tuner:
             for item in streaming.findall("channel")
         )
     return Tuner(tuner.id, tuner.name, tuner.state, status, channels)
+
+
+def flag(node: ET.Element, key: str) -> bool | None:
+    element = node.find(key)
+    if element is None:
+        return None
+    return (element.text or "").strip().lower() not in ("false", "0", "no")
+
+
+def nonnegative(value: str | None) -> int | None:
+    result = number(value)
+    return result if result is not None and result >= 0 else None
+
+
+def positive(value: str | None) -> int | None:
+    result = number(value)
+    return result if result is not None and result > 0 else None
+
+
+def margin_for(rule: ET.Element | None, key: str, defaults: ET.Element | None, has_schedule: bool) -> tuple[int | None, str]:
+    default = nonnegative(defaults.findtext(f"{key}_margin")) if defaults is not None else None
+    if rule is not None:
+        override = number(rule.findtext(f"margine_{key}"))
+        if override is None:
+            override = number(rule.findtext(f"margin_{key}"))
+        if override is not None and override >= 0:
+            return override, "schedule"
+        if (override is None or override == -1) and default is not None:
+            return default, "default"
+    elif not has_schedule and default is not None:
+        return default, "default"
+    return None, "unknown"
 
 
 def parse_recordings(
@@ -207,23 +384,44 @@ def parse_recordings(
         if not title and rule is not None:
             title = rule.findtext("manual/title")
         channel_id = item.findtext("channel_id") or ""
-        margin, source = None, "unknown"
-        if rule is not None:
-            override = number(rule.findtext("margine_after"))
-            if override is None:
-                override = number(rule.findtext("margin_after"))
-            if override is not None and override >= 0:
-                margin, source = override, "schedule"
-            elif (override is None or override == -1) and default is not None and default >= 0:
-                margin, source = default, "default"
-        elif not item.findtext("schedule_id") and default is not None and default >= 0:
-            margin, source = default, "default"
+        has_schedule = bool(item.findtext("schedule_id"))
+        margin, source = margin_for(rule, "after", settings, has_schedule)
+        pre_roll, _ = margin_for(rule, "before", settings, has_schedule)
+        repeat = flag(program, "repeat")
+        premiere = flag(program, "premiere")
+        broadcast_type = "repeat" if repeat else "premiere" if premiere else "unmarked"
+        genre = program.findtext("categories") or ", ".join(
+            node.tag.removeprefix("cat_") for node in program
+            if node.tag.startswith("cat_") and flag(program, node.tag)
+        ) or None
+        series = flag(program, "is_repeat_record")
+        if series is None and rule is not None:
+            epg_rule = rule.find("by_epg")
+            if epg_rule is not None:
+                series = flag(epg_rule, "repeat")
+        year = positive(program.findtext("year"))
+        if year is not None and not 1000 <= year <= 3000:
+            year = None
         end = start + duration
         recording_id = item.findtext("recording_id") or f"{channel_id}:{start}:{title}"
         parsed[recording_id] = Recording(
             recording_id, title or "Unknown title",
             names.get(channel_id) or channel_id or "Unknown channel",
             start, end, margin, end + margin if margin is not None else None, source,
+            duration_seconds=duration,
+            pre_roll_seconds=pre_roll,
+            recording_start=start - pre_roll if pre_roll is not None else None,
+            recording_duration_seconds=duration + pre_roll + margin if pre_roll is not None and margin is not None else None,
+            production_year=year,
+            broadcast_type=broadcast_type,
+            genre=genre,
+            episode_title=program.findtext("subname") or None,
+            season=positive(program.findtext("season_num")),
+            episode=positive(program.findtext("episode_num")),
+            series_recording=series,
+            hd=flag(program, "hdtv"),
+            conflict=flag(program, "is_record_conflict"),
+            priority=number(rule.findtext("priority")) if rule is not None else None,
         )
     return tuple(sorted(parsed.values(), key=lambda r: (r.start, r.id)))
 
@@ -242,6 +440,7 @@ class TVMosaicClient:
         self.auth = aiohttp.BasicAuth(username, password) if username else None
         self._recordings: tuple[Recording, ...] | None = None
         self._recordings_poll_at: float | None = None
+        self.epg = EPGTracker()
 
     async def request(self, command: str, **fields: str) -> ET.Element:
         if command not in COMMANDS:
@@ -272,10 +471,22 @@ class TVMosaicClient:
         except (aiohttp.ClientError, asyncio.TimeoutError, UnicodeError) as exc:
             raise APIError("Connection or response failed") from exc
 
-    async def refresh_epg(self) -> None:
-        """Only called on an explicit button press, never by polling."""
-        await self.request("force_epg_update")
+    async def refresh_epg(self, on_change=None) -> None:
+        """Send an explicit EPG refresh request and record the acknowledgement."""
+        self.epg.begin_request(time.time())
+        if on_change is not None:
+            on_change()
+        try:
+            await self.request("force_epg_update")
+        except APIError:
+            self.epg.complete_request(False, time.time())
+            if on_change is not None:
+                on_change()
+            raise
+        self.epg.complete_request(True, time.time())
         self._recordings_poll_at = None
+        if on_change is not None:
+            on_change()
 
     async def _optional_request(self, command: str) -> ET.Element | None:
         try:
@@ -333,6 +544,18 @@ class TVMosaicClient:
         detailed = []
         for tuner in tuners:
             detailed.append(await detail(tuner))
+        # The device list exposes EPG-specific states. Preserve them even when
+        # the per-device detail endpoint returns the generic state "idle".
+        statuses = {}
+        for raw, detail_tuner in zip(tuners, detailed):
+            if "epg_scanning" in (raw.status, detail_tuner.status):
+                statuses[raw.id] = "epg_scanning"
+            elif "epg_scan_finished" in (raw.status, detail_tuner.status):
+                statuses[raw.id] = "epg_scan_finished"
+            else:
+                statuses[raw.id] = detail_tuner.status
+        if self.epg.observe(statuses, time.time()):
+            self._recordings_poll_at = None
         storage = await disk()
         await self._refresh_recordings(storage)
         return Snapshot(
@@ -342,4 +565,5 @@ class TVMosaicClient:
             number(storage.findtext("total_space")) if storage is not None else None,
             number(storage.findtext("avail_space")) if storage is not None else None,
             upcoming_recordings(self._recordings, time.time()),
+            self.epg.feedback(),
         )

@@ -35,3 +35,11 @@ References: [TV Mosaic CE server](https://gitlab.com/tvmosaic/server), [TV Mosai
 Run parser/client tests: `python -m unittest discover -s tests -v` (requires aiohttp).
 
 Version 0.1.0 was tested on a live TV Mosaic CE 8.0.0 server via Home Assistant. Version 0.2.0 added EPG refresh and recording preview; the recording preview was verified on a live TV Mosaic CE 8.0.0 server. Version 0.2.1 extends the preview from 14 to 28 days; coverage still depends on the timers the server actually returns.
+
+## Version 0.3.0: EPG feedback and enhanced recording metadata
+
+The EPG request result and observed scan lifecycle are distinct. A successful force-update acknowledgement means only that the server accepted the request. We track the documented per-tuner `epg_scanning` and `epg_scan_finished` states; an explicit new finish transition is required to record a confirmed scan finish. If the scan disappears without that status, the end is unconfirmed. If the accepted request yields no observable scan transition within ten minutes, completion is unconfirmed, not failed. External EPG sources and quick scans may not expose these tuner states. No API evidence establishes global update success or EPG coverage. Timestamps are observation times, not precise server event times. Last observed times and request feedback are stored across Home Assistant restarts; a scan interrupted by a restart cannot be assumed completed.
+
+The upcoming recordings sensor keeps its existing unique ID and adds programme duration, recording duration including margins, pre-roll, production year, repeat/premiere flag, genre, episode title, season, episode, series-recording flag, HD flag, conflict flag and priority when the API reports them. Missing metadata stays null or unmarked. Production year is not a full production date. A missing repeat flag does not establish a first broadcast.
+
+A sortable Home Assistant flex-table-card example is in `examples/recordings-dashboard.yaml`, and the EPG feedback card is in `examples/epg-dashboard.yaml`. Install the separate flex-table-card dashboard plugin if needed. The example uses entity IDs from the existing German installation; use the actual IDs shown in Home Assistant if they differ.

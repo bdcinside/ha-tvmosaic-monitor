@@ -39,7 +39,7 @@ class EPGRefreshButton(CoordinatorEntity, ButtonEntity):
             raise HomeAssistantError("EPG refresh is already being requested")
         async with self._press_lock:
             try:
-                await self.coordinator.client.refresh_epg()
+                await self.coordinator.client.refresh_epg(self.coordinator.publish_epg_feedback)
             except APIError as exc:
                 raise HomeAssistantError(f"TV Mosaic EPG refresh failed: {exc}") from exc
         # The server may continue EPG scanning after accepting this command.

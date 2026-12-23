@@ -1,0 +1,95 @@
+type: custom:flex-table-card
+title: TV Mosaic – Aufnahmen der nächsten 4 Wochen
+entities:
+  include: sensor.wohnzimmer_tv_mosaic_aufnahmen_nachste_14_tage
+strict: false
+sort_by: datum+
+disable_header_sort: false
+css:
+  table+: "width: 100%; border-collapse: collapse;"
+  th+: "cursor: pointer; white-space: nowrap; padding: 8px; background: var(--secondary-background-color);"
+  td+: "padding: 7px 8px; border-bottom: 1px solid var(--divider-color);"
+  tbody tr:nth-child(even): "background-color: var(--secondary-background-color);"
+  tbody tr:hover: "background-color: var(--table-row-alternative-background-color, var(--secondary-background-color));"
+columns:
+  - name: Datum / Beginn
+    id: datum
+    data: recordings.start
+    sort_unmodified: true
+    modify: >-
+      x == null ? '–' : new Date(x * 1000).toLocaleString('de-DE',
+      {day:'2-digit', month:'2-digit', year:'2-digit', hour:'2-digit', minute:'2-digit'})
+  - name: Sender
+    id: sender
+    data: recordings.channel
+    sort_unmodified: true
+    modify: >-
+      String(x ?? '–').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  - name: Titel
+    id: titel
+    data: recordings.title
+    sort_unmodified: true
+    modify: >-
+      String(x ?? '–').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  - name: Länge (min)
+    id: laenge
+    data: recordings.duration_seconds
+    align: right
+    sort_unmodified: true
+    modify: "x == null ? '–' : Math.round(x / 60)"
+  - name: Vorlauf (min)
+    id: vorlauf
+    data: recordings.pre_roll_seconds
+    align: right
+    sort_unmodified: true
+    modify: "x == null ? '–' : x / 60"
+  - name: Nachlauf (min)
+    id: nachlauf
+    data: recordings.post_roll_seconds
+    align: right
+    sort_unmodified: true
+    modify: "x == null ? '–' : x / 60"
+  - name: Gesamt (min)
+    id: gesamtzeit
+    data: recordings.recording_duration_seconds
+    align: right
+    sort_unmodified: true
+    modify: "x == null ? '–' : Math.round(x / 60)"
+  - name: Aufnahmeende
+    id: ende
+    data: recordings.recording_end
+    sort_unmodified: true
+    modify: >-
+      x == null ? '–' : new Date(x * 1000).toLocaleString('de-DE',
+      {day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit'})
+  - name: Jahr
+    id: jahr
+    data: recordings.production_year
+    align: right
+    sort_unmodified: true
+    modify: "x == null ? '–' : x"
+  - name: Ausstrahlung
+    id: ausstrahlung
+    data: recordings.broadcast_type
+    sort_unmodified: true
+    modify: >-
+      x === 'repeat' ? '<span style="color:var(--secondary-text-color)">Wiederholung</span>' :
+      x === 'premiere' ? '<span style="color:var(--success-color,#219653);font-weight:600">Premiere</span>' : '–'
+  - name: Genre
+    id: genre
+    data: recordings.genre
+    sort_unmodified: true
+    modify: >-
+      String(x ?? '–').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  - name: Staffel
+    id: staffel
+    data: recordings.season
+    align: right
+    sort_unmodified: true
+    modify: "x == null ? '–' : x"
+  - name: Folge
+    id: folge
+    data: recordings.episode
+    align: right
+    sort_unmodified: true
+    modify: "x == null ? '–' : x"

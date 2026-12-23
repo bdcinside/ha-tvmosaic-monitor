@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 from typing import Callable
 
-from homeassistant.components.sensor import SensorEntity, SensorEntityDescription, SensorStateClass
+from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorEntityDescription, SensorStateClass
 from homeassistant.core import callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -40,9 +41,39 @@ def recording_attributes(snapshot):
         return None
     return {"recordings": [asdict(r) for r in snapshot.recordings], "days": RECORDINGS_HORIZON_DAYS}
 
+EPG_STATUS_OPTIONS = [
+    "not_observed", "requesting", "awaiting_scan", "scanning", "scan_finished",
+    "scan_ended_unconfirmed", "completion_unconfirmed", "request_failed",
+]
+EPG_REQUEST_OPTIONS = ["not_requested", "requesting", "accepted", "failed", "unconfirmed"]
+
+
+def timestamp_sensor(key, name, field):
+    return Description(
+        key=key, translation_key=key, name=name, device_class=SensorDeviceClass.TIMESTAMP,
+        value=lambda s: datetime.fromtimestamp(value, timezone.utc) if (value := getattr(s.epg, field)) is not None else None,
+    )
+
+
+def epg_attributes(snapshot):
+    names = {t.id: t.name for t in snapshot.tuners}
+    return {"scanning_tuners": [names.get(i, i) for i in snapshot.epg.active_tuners]}
+
 
 SERVER = (
     Description(key="version", translation_key="version", name="Version", value=lambda s: s.version),
+    Description(key="epg_status", translation_key="epg_status", name="EPG status",
+                device_class=SensorDeviceClass.ENUM, options=EPG_STATUS_OPTIONS,
+                icon="mdi:television-guide", value=lambda s: s.epg.status, attributes=epg_attributes),
+    Description(key="epg_request_result", translation_key="epg_request_result", name="EPG request result",
+                device_class=SensorDeviceClass.ENUM, options=EPG_REQUEST_OPTIONS,
+                icon="mdi:check-circle-outline", value=lambda s: s.epg.request_result),
+    timestamp_sensor("epg_last_requested", "EPG last requested", "last_requested"),
+    timestamp_sensor("epg_last_accepted", "EPG last accepted", "last_accepted"),
+    timestamp_sensor("epg_last_started", "EPG last scan start", "last_started"),
+    timestamp_sensor("epg_last_ended", "EPG last scan end", "last_ended"),
+    timestamp_sensor("epg_last_finished", "EPG last confirmed scan finish", "last_finished"),
+    measurement("epg_scanning_tuners", "EPG scanning tuners", lambda s: len(s.epg.active_tuners)),
     # Keep the original key/unique ID for existing dashboards after extending the window.
     Description(key="recordings_14d", translation_key="recordings_14d",
                 name="Upcoming recordings 4 weeks", icon="mdi:calendar-clock",

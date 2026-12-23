@@ -73,7 +73,7 @@ const css=card.shadowRoot.find(el=>el.tag==='style').textContent;
 assert.ok(css.includes('height:auto;min-height:0;padding:0;border:0'));
 assert.ok(css.includes('td button.row-action{color:var(--error-color,#b3261e);font-weight:700}'));
 assert.ok(css.includes('width:13px;height:13px;min-width:0;min-height:0;padding:0'));
-assert.ok(card.shadowRoot.find(el=>el.textContent==='Karte v0.5.1'));
+assert.ok(card.shadowRoot.find(el=>el.textContent==='Karte v0.5.2'));
 card.rows=[
   {id:'a',title:'Serie',channel:'TV',start:Math.floor(Date.now()/1000)+600,can_cancel:true},
   {id:'b',title:'Film',channel:'TV',start:Math.floor(Date.now()/1000)+1200,can_cancel:true}
@@ -256,20 +256,32 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   assert.equal(liveRows[1].find(el=>el.textContent==='▶ Live').disabled,true);
   liveRows[0].find(el=>el.textContent==='▶ Live').dispatch('click');
   const playerDialog=liveCard.shadowRoot.find(el=>el.className==='player-dialog');playerDialog.isConnected=true;
+  assert.ok(playerDialog.find(el=>el.className==='play-advanced').open===false);
+  assert.ok(playerDialog.find(el=>el.className==='play-primary').textContent==='▶ Abspielen');
   assert.ok(playerDialog.find(el=>el.textContent==='Original (LAN)'));
   assert.ok(playerDialog.find(el=>el.textContent==='Transcodiert'));
   assert.equal(playbackCalls.some(r=>r[0]==='open'),false,'Opening dialog does not tune a channel');
   playerDialog.find(el=>el.attributes['aria-label']==='Wiedergabeziel').value='link';
-  playerDialog.find(el=>el.textContent==='Stream öffnen').dispatch('click');
+  playerDialog.find(el=>el.textContent==='▶ Abspielen').dispatch('click');
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(playbackCalls.filter(r=>r[0]==='open').length,1);
   assert.equal(playbackCalls.find(r=>r[0]==='open')[1].kind,'live');
   assert.equal(playbackCalls.find(r=>r[0]==='open')[1].mode,'native');
   assert.ok(playerDialog.find(el=>el.textContent==='Direktlink öffnen'));
   assert.equal(playerDialog.find(el=>el.tag==='video'),undefined,'A link-only target must not launch a second stream');
-  playerDialog.find(el=>el.textContent==='Live-Wiedergabe beenden').dispatch('click');
+  playerDialog.find(el=>el.attributes['aria-label']==='Live-Wiedergabe beenden').dispatch('click');
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(playbackCalls.find(r=>r[0]==='close')[1].session,'scoped');
+  liveCard.hlsComponent=async()=>false;
+  liveCard.shadowRoot.find(el=>el.textContent==='▶ Live').dispatch('click');
+  const simpleDialog=liveCard.shadowRoot.find(el=>el.className==='player-dialog');simpleDialog.isConnected=true;
+  simpleDialog.find(el=>el.textContent==='▶ Abspielen').dispatch('click');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(playbackCalls.filter(r=>r[0]==='open').at(-1)[1].mode,'transcoded','One-click dashboard playback defaults to HLS');
+  assert.equal(playbackCalls.filter(r=>r[0]==='open').at(-1)[1].height,720);
+  assert.equal(simpleDialog.find(el=>el.className==='play-primary').hidden,true);
+  simpleDialog.find(el=>el.attributes['aria-label']==='Live-Wiedergabe beenden').dispatch('click');
+  await new Promise(resolve=>setImmediate(resolve));
   unified.serverInfo={version:'8.0.0',free_gib:188.33,used_gib:1577.01,total_gib:1765.34,tuners_in_use:1,tuners_configured:2,tuners_detected:4};
   unified.progressCache.set('same',{position:1800,at:Date.now()});
   unified.render();
@@ -285,5 +297,5 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   unified.serverInfo={...unified.serverInfo,free_gib:null};unified.render();
   assert.equal(unified.shadowRoot.find(el=>el.className==='storage-fill'),undefined,'Unknown storage values do not generate a misleading gauge');
   assert.ok(unified.shadowRoot.find(el=>el.tag==='style').textContent.includes('.info-dialog{width:75vw;max-width:75vw'));
-  console.log('Recording card: version alias, active mode, multi-selection, keyboard isolation, moved confirmation, safe cancellation, stable search, unified rows, collision-safe selection, programme info, category filters, hidden-selection safety refresh persistence, live listing, explicit playback, session release server header, storage warning thresholds and top-right info closure verified.');
+  console.log('Recording card: version alias, active mode, multi-selection, keyboard isolation, moved confirmation, safe cancellation, stable search, unified rows, collision-safe selection, programme info, category filters, hidden-selection safety refresh persistence, live listing, explicit playback, session release server header, storage warning thresholds top-right info closure and simplified playback defaults verified.');
 })().catch(err=>{console.error(err);process.exitCode=1});

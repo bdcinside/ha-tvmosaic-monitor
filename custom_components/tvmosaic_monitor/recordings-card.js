@@ -1,5 +1,5 @@
 /* TV Mosaic recording manager, no external scripts or dependencies. */
-const TVMOSAIC_CARD_VERSION = "0.5.1";
+const TVMOSAIC_CARD_VERSION = "0.5.2";
 const TVMOSAIC_CARD_TAG = "tvmosaic-recordings-card-v2";
 class TVMosaicRecordingsCard extends HTMLElement {
   constructor() {
@@ -395,23 +395,34 @@ class TVMosaicRecordingsCard extends HTMLElement {
     this.infoOpen=true;
     const dialog=this.element('dialog',undefined,'player-dialog');this.playerDialog=dialog;
     dialog.setAttribute('aria-label','Wiedergabe: '+row.title);
-    dialog.append(this.element('h3',row.title),this.element('p',row.channel,'muted'));
+    const heading=this.element('div',undefined,'info-heading');
+    const close=this.button('×',()=>dialog.close());
+    close.className='info-close';close.setAttribute('aria-label',this.live?'Live-Wiedergabe beenden':'Wiedergabe schließen');close.title='Schließen';
+    const title=this.element('div');title.append(this.element('h3',row.title),this.element('div',row.channel,'muted'));
+    heading.append(title,close);dialog.append(heading);
+    const advanced=this.element('details',undefined,'play-advanced');advanced.open=false;
+    advanced.append(this.element('summary','Weitere Optionen'));
     const controls=this.element('div',undefined,'play-controls');
     const quality=this.element('select');quality.setAttribute('aria-label','Transcoding-Auflösung');
     for(const value of [480,720,1080]){const opt=this.element('option',value+'p');opt.value=String(value);quality.append(opt)}
     quality.value='720';
-    let mode='native', closed=false, pending=false, mediaElement=null, playback=null, tick=null, seekDone=false;
+    let mode='transcoded', modeExplicit=false, closed=false, pending=false, mediaElement=null, playback=null, tick=null, seekDone=false;
     const saved=this.playbackSeconds(row);
     const resume=this.element('input');resume.type='checkbox';resume.checked=!this.live&&saved>0;resume.disabled=this.live||!(saved>0);
-    const resumeLabel=this.element('label');resumeLabel.append(resume,this.element('span',saved>0?'Fortsetzen bei '+this.timeLabel(saved):'Von Beginn starten'));
-    const notice=this.element('div','Originalqualität ist im LAN empfohlen. Browser können nicht jeden Originalstream abspielen.','muted');
+    const resumeLabel=this.element('label');resumeLabel.append(resume,this.element('span','Fortsetzen bei '+this.timeLabel(saved)));if(this.live||!(saved>0))resumeLabel.hidden=true;
+    const notice=this.element('div','Automatisch: 720p im Dashboard, Originalqualität für externe Player.','muted');
     const state=this.element('div',undefined,'player-status');
     const mediaBox=this.element('div',undefined,'media-box');
     const linkBox=this.element('div',undefined,'toolbar');
     const pos=this.element('div',undefined,'muted');
-    const native=this.button('Original (LAN)',()=>{mode='native';native.setAttribute('aria-pressed','true');transcoded.setAttribute('aria-pressed','false');quality.disabled=true});
-    const transcoded=this.button('Transcodiert',()=>{mode='transcoded';native.setAttribute('aria-pressed','false');transcoded.setAttribute('aria-pressed','true');quality.disabled=false});
-    native.setAttribute('aria-pressed','true');transcoded.setAttribute('aria-pressed','false');quality.disabled=true;
+    const positionRow=this.element('div',undefined,'player-position');positionRow.append(pos);
+    const setMode=(value,explicit=false)=>{
+      mode=value;if(explicit)modeExplicit=true;
+      native.setAttribute('aria-pressed',String(mode==='native'));transcoded.setAttribute('aria-pressed',String(mode==='transcoded'));quality.disabled=mode==='native';
+    };
+    const native=this.button('Original (LAN)',()=>setMode('native',true));
+    const transcoded=this.button('Transcodiert',()=>setMode('transcoded',true));
+    setMode('transcoded');
     controls.append(native,transcoded,quality);
     const target=this.element('select');target.setAttribute('aria-label','Wiedergabeziel');
     const player=this.config.player_entity;
@@ -419,15 +430,18 @@ class TVMosaicRecordingsCard extends HTMLElement {
       const option=this.element('option',label);option.value=value;target.append(option)
     }
     target.value='browser';
-    controls.append(target);
-    const start=this.button('Stream öffnen',async()=>{
+    target.addEventListener('change',()=>{if(!modeExplicit)setMode(target.value==='browser'?'transcoded':'native')});
+    controls.append(target);advanced.append(controls,notice,linkBox);
+    const start=this.button('▶ Abspielen',async()=>{
       if(pending||playback||closed)return;
+      if(!modeExplicit)setMode(target.value==='browser'?'transcoded':'native');
       pending=true;start.disabled=true;native.disabled=true;transcoded.disabled=true;quality.disabled=true;target.disabled=true;state.textContent='Stream wird angefordert …';
       try{
         const result=await this.media('open',{kind:this.live?'live':'recording',mode,ids:[row.id],height:Number(quality.value)});
         if(closed||!dialog.isConnected){await this.media('close',{session:result.session}).catch(()=>{});return}
         playback=result;this.playSession=result.session;
-        state.textContent='Stream bereit. Bei fehlender Browserunterstützung Direktlink in Kodi oder VLC verwenden.';
+        start.hidden=true; resumeLabel.hidden=true; advanced.hidden=false;
+        state.textContent='';
         const relay=new URL(result.path,window.location.origin).href;
         const direct=this.element('a','Direktlink öffnen','direct-link');direct.href=result.url;direct.target='_blank';direct.rel='noopener noreferrer';
         linkBox.append(direct,this.button('Link kopieren',async()=>{
@@ -444,11 +458,11 @@ class TVMosaicRecordingsCard extends HTMLElement {
           }else{
             if(closed||!dialog.isConnected)return;
             mediaElement=this.element('video');mediaElement.src=relay;mediaElement.controls=true;mediaElement.playsInline=true;mediaElement.autoplay=true;
-            mediaElement.addEventListener('error',()=>{state.textContent='Browser kann diesen Stream nicht direkt wiedergeben. Direktlink oder Kodi/VLC verwenden.'});
+            mediaElement.addEventListener('error',()=>{state.textContent='Wiedergabe nicht unterstützt. Direktlink oder Kodi/VLC verwenden.';advanced.open=true});
           }
           mediaBox.append(mediaElement);
         }else{
-          state.textContent=this.live?'Direktlink bereit. Dialog während der Live-Wiedergabe offen lassen.':'Direktlink bereit. In Kodi oder VLC öffnen.';
+          advanced.open=true;state.textContent=this.live?'Direktlink bereit. Dialog während der Live-Wiedergabe offen lassen.':'Direktlink bereit.';
         }
         const video=()=>mediaElement?.videoElement||mediaElement?.shadowRoot?.querySelector('video')||(mediaElement?.tagName==='VIDEO'?mediaElement:null);
         const update=()=>{
@@ -475,22 +489,26 @@ class TVMosaicRecordingsCard extends HTMLElement {
             try{const response=await this.media('save',{session:result.session,position:Math.floor(v.currentTime)});this.progressCache.set(row.id,{position:response.position,at:Date.now()});this.updateProgressCells();state.textContent='Wiedergabeposition auf TV Mosaic gespeichert.'}
             catch(e){state.textContent='Position nicht gespeichert: '+(e.message||e)}
           },true);
-          linkBox.append(save);
+          save.className='position-save';positionRow.append(save);
         }
         tick=setInterval(update,1000);this.playPositionTimer=tick;
         this.playTimer=setInterval(()=>{this.media('keepalive',{session:result.session}).catch(()=>{state.textContent='Stream-Sitzung nicht mehr erreichbar.'})},30000);
         update();
-      }catch(e){state.textContent='Wiedergabe konnte nicht gestartet werden: '+(e.message||e);start.disabled=false;native.disabled=false;transcoded.disabled=false;quality.disabled=mode==='native';target.disabled=false}
+      }catch(e){
+        state.textContent='Wiedergabe konnte nicht gestartet werden: '+(e.message||e);
+        if(playback){await this.releasePlayback();playback=null;mediaBox.replaceChildren();linkBox.replaceChildren()}
+        start.hidden=false;start.disabled=false;native.disabled=false;transcoded.disabled=false;quality.disabled=mode==='native';target.disabled=false;advanced.open=true;
+      }
       finally{pending=false}
     });
-    const close=this.button(this.live?'Live-Wiedergabe beenden':'Schließen',()=>dialog.close());
-    dialog.append(controls,resumeLabel,notice,start,state,mediaBox,pos,linkBox,close);
+    start.className='play-primary';
+    dialog.append(resumeLabel,start,state,mediaBox,positionRow,advanced);
     this.shadowRoot.append(dialog);
     dialog.addEventListener('close',()=>{
       closed=true;this.playerDialog=null;if(tick!=null)clearInterval(tick);this.playPositionTimer=null;dialog.remove();this.infoOpen=false;
       this.releasePlayback().then(()=>{if(this.error)this.render()});
     },{once:true});
-    dialog.showModal();close.focus();
+    dialog.showModal();start.focus();
     if(this._hass)this.media('capabilities').then(reply=>{
       const caps=reply.caps||{}, protocol=this.live?caps.protocols:caps.pb_protocols;
       if(!closed&&!pending&&!playback&&Number.isInteger(protocol)&&!(protocol&16)){
@@ -587,6 +605,14 @@ class TVMosaicRecordingsCard extends HTMLElement {
       .progress-fill{height:100%;background:var(--success-color,#237a32);border-radius:3px}
       .progress-text{font-size:.75rem}
       .player-dialog{width:min(94vw,850px);max-width:94vw;max-height:90vh;overflow:auto}
+      .player-dialog h3{margin:0 0 3px;font-size:1.2rem}
+      .player-dialog .info-heading{margin-bottom:8px}
+      .play-primary{background:var(--primary-color,#1565c0);color:var(--text-primary-color,#fff);border:0;font-weight:600;min-width:120px;padding:8px 14px}
+      .play-primary[hidden],.player-dialog label[hidden]{display:none}
+      .play-advanced{margin-top:10px;font-size:.88rem;color:var(--secondary-text-color);border-top:1px solid var(--divider-color,#ddd);padding-top:7px}
+      .play-advanced summary{cursor:pointer;font-weight:500;line-height:1.5}
+      .player-position{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:5px 0}
+      button.position-save{font-size:.82rem;padding:3px 7px;border-radius:4px}
       .play-controls{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
       .play-controls button[aria-pressed="true"]{border:2px solid var(--primary-color);font-weight:600}
       .play-controls select{font:inherit;background:var(--card-background-color,#fff);color:var(--primary-text-color);border:1px solid var(--divider-color);border-radius:6px;padding:4px}

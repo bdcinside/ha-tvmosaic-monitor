@@ -57,7 +57,7 @@ A sortable Home Assistant flex-table-card example is in `examples/recordings-das
 
 After updating the integration and restarting Home Assistant, register this dashboard resource once under **Settings → Dashboards → Resources → Add resource** (advanced mode may be necessary):
 
-- URL: `/tvmosaic_monitor/recordings-card.js?v=0.5.1`
+- URL: `/tvmosaic_monitor/recordings-card.js?v=0.5.2`
 - Type: JavaScript module
 
 Add a manual dashboard card using [examples/management-dashboard.yaml](examples/management-dashboard.yaml):
@@ -211,3 +211,8 @@ Live TV combines `get_channels` and a bounded `search_epg` window with current /
 ## Version 0.5.1: more readable information dialog and compact disk gauge
 
 The programme information dialog uses 75% of the viewport width (94% on narrow phones) and has a sticky close button in its top-right corner. Both tables show a tiny disk-usage bar and used percentage beside the existing free, used and total disk figures. The gauge is blue if the disk is at most 80% used **or** has more than 100 decimal GB free (approximately 93.13 GiB); otherwise it is red. Unknown disk values do not produce a misleading gauge. The existing card YAML and playback functionality are unchanged. Update the frontend module resource to `/tvmosaic_monitor/recordings-card.js?v=0.5.1` after updating and restarting the integration.
+
+
+## Version 0.5.2: simpler playback dialog
+
+One primary Play button, a resume checkbox only when a stored position exists, and a top-right close button replace the technical controls in the default view. Original/transcoded, resolution, destination and links remain accessible under Weitere Optionen. Dashboard playback defaults to server-side HLS at 720p; an external player or direct link defaults to the native stream unless explicitly overridden. No playback engine, codec, license or backend is changed. The optional HA player integration and explicit resume saving remain available. Update the frontend module resource to `/tvmosaic_monitor/recordings-card.js?v=0.5.2`.

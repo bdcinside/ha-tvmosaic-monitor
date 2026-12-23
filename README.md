@@ -57,7 +57,7 @@ A sortable Home Assistant flex-table-card example is in `examples/recordings-das
 
 After updating the integration and restarting Home Assistant, register this dashboard resource once under **Settings → Dashboards → Resources → Add resource** (advanced mode may be necessary):
 
-- URL: `/tvmosaic_monitor/recordings-card.js?v=0.4.9`
+- URL: `/tvmosaic_monitor/recordings-card.js?v=0.4.10`
 - Type: JavaScript module
 
 Add a manual dashboard card using [examples/management-dashboard.yaml](examples/management-dashboard.yaml):
@@ -172,3 +172,8 @@ The unified mode shows scheduled recordings for the next four weeks, active reco
 The compact Info text control opens a modal with the programme's actual channel, date/time, duration, episode title, editorial year, genre, season/episode, production country and age rating where supplied, plus the EPG description. The production country and rating are taken only from recognizable editorial metadata lines. No thumbnails or external metadata are requested. Unknown fields are omitted. Descriptions are exposed through the management websocket, not added to the existing recording sensor attributes.
 
 The compact red Abbrechen, Stoppen and Löschen row controls use the existing two-stage confirmation. Planned and archived selections are kept separate even if their server IDs coincide, and separate batch actions preserve their distinct server operations (up to 100 per batch). Active recordings can only be stopped individually; no new API mutation commands have been introduced. Previous individual and stacked modes remain available. Synthetic tests cover combined sorting, separate selections, state-specific actions, metadata, information popups and the existing safety checks. Actual operation and optical appearance on the user's Home Assistant instance remain unverified.
+
+
+## Version 0.4.10: Recording category filters
+
+Three colour-coded toggle buttons above the unified table independently show or hide running, planned and saved recordings. Their counts reflect the loaded category totals. All three are enabled initially. The filters combine with the search and sorting, remain set during automatic/manual refresh, and only affect the display. Hiding a category clears its selected rows so that a hidden recording cannot remain in a destructive batch. The table YAML is unchanged; update the resource to `/tvmosaic_monitor/recordings-card.js?v=0.4.10` and reload the frontend after updating the integration.

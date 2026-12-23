@@ -72,7 +72,7 @@ const css=card.shadowRoot.find(el=>el.tag==='style').textContent;
 assert.ok(css.includes('height:auto;min-height:0;padding:0;border:0'));
 assert.ok(css.includes('td button.row-action{color:var(--error-color,#b3261e);font-weight:700}'));
 assert.ok(css.includes('width:13px;height:13px;min-width:0;min-height:0;padding:0'));
-assert.ok(card.shadowRoot.find(el=>el.textContent==='Karte v0.4.9'));
+assert.ok(card.shadowRoot.find(el=>el.textContent==='Karte v0.4.10'));
 card.rows=[
   {id:'a',title:'Serie',channel:'TV',start:Math.floor(Date.now()/1000)+600,can_cancel:true},
   {id:'b',title:'Film',channel:'TV',start:Math.floor(Date.now()/1000)+1200,can_cancel:true}
@@ -205,5 +205,33 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   checkKeyboardIsolation(unifiedSearch);
   unifiedSearch.value='läuft';unifiedSearch.dispatch('input');
   assert.equal(unified.shadowRoot.find(el=>el.tag==='tbody').children.length,1);
-  console.log('Recording card: version alias, active mode, multi-selection, keyboard isolation, moved confirmation, safe cancellation, stable search, unified rows, collision-safe selection, and programme info verified.');
+  const filter=kind=>unified.shadowRoot.find(el=>el.attributes['data-kind']===kind);
+  assert.equal(filter('active').attributes['aria-pressed'],'true');
+  assert.equal(filter('planned').textContent,'✓ Geplant (2)');
+  assert.equal(filter('archive').textContent,'✓ Gespeichert (1)');
+  // The filters combine with search, and hidden categories lose selections.
+  filter('archive').dispatch('click');
+  assert.equal(filter('archive').attributes['aria-pressed'],'false');
+  assert.equal(unified.selection('archive').length,0);
+  assert.equal(unified.selection('planned').length,2);
+  assert.equal(unified.shadowRoot.find(el=>el.textContent==='0 ausgewählte löschen').disabled,true);
+  assert.equal(unified.shadowRoot.find(el=>el.tag==='tbody').children.length,1);
+  filter('active').dispatch('click');
+  assert.equal(unified.shadowRoot.find(el=>el.tag==='tbody').children.length,0);
+  unified.query='';unified.render();
+  assert.equal(unified.shadowRoot.find(el=>el.tag==='tbody').children.length,2);
+  filter('planned').dispatch('click');
+  assert.equal(unified.selected.size,0);
+  assert.equal(unified.shadowRoot.find(el=>el.tag==='tbody').children.length,0);
+  assert.ok(unified.shadowRoot.find(el=>el.textContent==='Mindestens eine Aufnahmekategorie einblenden.'));
+  filter('archive').dispatch('click');
+  assert.equal(unified.shadowRoot.find(el=>el.tag==='tbody').children.length,1);
+  assert.equal(unified.selected.size,0,'Re-enabling a category must not restore hidden destructive selections');
+  assert.equal(readCalls.length,2,'Toggling categories must not call the TV Mosaic server');
+  await unified.load();
+  assert.equal(filter('archive').attributes['aria-pressed'],'true');
+  assert.equal(filter('active').attributes['aria-pressed'],'false');
+  assert.equal(filter('planned').attributes['aria-pressed'],'false');
+  assert.equal(unified.shadowRoot.find(el=>el.tag==='tbody').children.length,1);
+  console.log('Recording card: version alias, active mode, multi-selection, keyboard isolation, moved confirmation, safe cancellation, stable search, unified rows, collision-safe selection, programme info, category filters, hidden-selection safety and refresh persistence verified.');
 })().catch(err=>{console.error(err);process.exitCode=1});

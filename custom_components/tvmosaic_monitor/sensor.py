@@ -9,6 +9,7 @@ from homeassistant.core import callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from .api import RECORDINGS_HORIZON_DAYS
 from .const import DOMAIN
 
 
@@ -37,13 +38,14 @@ def count_channels(snapshot):
 def recording_attributes(snapshot):
     if snapshot.recordings is None:
         return None
-    return {"recordings": [asdict(r) for r in snapshot.recordings], "days": 14}
+    return {"recordings": [asdict(r) for r in snapshot.recordings], "days": RECORDINGS_HORIZON_DAYS}
 
 
 SERVER = (
     Description(key="version", translation_key="version", name="Version", value=lambda s: s.version),
+    # Keep the original key/unique ID for existing dashboards after extending the window.
     Description(key="recordings_14d", translation_key="recordings_14d",
-                name="Upcoming recordings 14 days", icon="mdi:calendar-clock",
+                name="Upcoming recordings 4 weeks", icon="mdi:calendar-clock",
                 value=lambda s: None if s.recordings is None else len(s.recordings),
                 attributes=recording_attributes),
     measurement("detected", "Detected tuners", lambda s: len(s.tuners), icon="mdi:satellite-variant"),

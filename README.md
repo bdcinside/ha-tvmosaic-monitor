@@ -21,7 +21,7 @@ Disabled tuners may not be returned by the API or may appear in an inactive stat
 
 ## Recording preview and EPG
 
-- **Upcoming recordings 14 days** shows the number of timers with a nominal programme start in the next 14 rolling days. The `recordings` attribute contains the title, channel, start, nominal end, post-roll seconds, calculated recording end, and margin source. Times are Unix seconds; use Home Assistant's local time conversion for display.
+- **Upcoming recordings 4 weeks** shows the number of timers with a nominal programme start in the next 28 rolling days. Existing entity IDs remain unchanged when updating from 0.2.0. The `recordings` attribute contains the title, channel, start, nominal end, post-roll seconds, calculated recording end, and margin source. Times are Unix seconds; use Home Assistant's local time conversion for display.
 - Individual schedule margins take precedence; if the matched rule has no explicit margin or requests the default, the server's default is used. If the margin cannot be determined, it and the calculated end are unknown rather than guessed. The preview only shows timers actually returned by the TV Mosaic server: no speculative future episodes are generated. A failed timer request returns unknown, not zero.
 - Recording timers, rules and channel names refresh every five minutes; tuner readings still refresh every 30 seconds. The recording window is filtered on every snapshot.
 - **Refresh EPG** is an explicit button; the API may start a scan or fetch, but an accepted request does not mean the scan is complete. There is no automatic EPG refresh and no recording control.
@@ -34,4 +34,4 @@ References: [TV Mosaic CE server](https://gitlab.com/tvmosaic/server), [TV Mosai
 
 Run parser/client tests: `python -m unittest discover -s tests -v` (requires aiohttp).
 
-Version 0.1.0 was tested on a live TV Mosaic CE 8.0.0 server via Home Assistant. Version 0.2.0 adds EPG refresh and recording preview; the new endpoints are based on the published API contract and still require live verification.
+Version 0.1.0 was tested on a live TV Mosaic CE 8.0.0 server via Home Assistant. Version 0.2.0 added EPG refresh and recording preview; the recording preview was verified on a live TV Mosaic CE 8.0.0 server. Version 0.2.1 extends the preview from 14 to 28 days; coverage still depends on the timers the server actually returns.

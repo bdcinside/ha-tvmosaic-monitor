@@ -86,7 +86,7 @@
         "name": "Signal-Lock"
       },
       "recordings_14d": {
-        "name": "Aufnahmen nächste 14 Tage"
+        "name": "Aufnahmen nächste 4 Wochen"
       }
     },
     "button": {

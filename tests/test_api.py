@@ -91,13 +91,14 @@ class RecordingTest(unittest.TestCase):
         n = self.NOW
         timers = self.timers(("future", "s1", n + 60, 1800),
                              ("past", "s1", n - 1, 1800),
-                             ("boundary", "s1", n + 14 * 86400, 1800),
-                             ("last", "s1", n + 14 * 86400 - 1, 1800))
+                             ("week3", "s1", n + 21 * 86400, 1800),
+                             ("boundary", "s1", n + 28 * 86400, 1800),
+                             ("last", "s1", n + 28 * 86400 - 1, 1800))
         rules = api.parse_xml("<schedules><schedule><schedule_id>s1</schedule_id><active>true</active><margine_after>600</margine_after></schedule></schedules>")
         channels = api.parse_xml("<channels><channel><channel_id>c1</channel_id><channel_name>Das Erste HD</channel_name></channel></channels>")
         storage = api.parse_xml("<recording_settings><after_margin>120</after_margin></recording_settings>")
         parsed = api.upcoming_recordings(api.parse_recordings(timers, rules, channels, storage), n)
-        self.assertEqual([r.id for r in parsed], ["future", "last"])
+        self.assertEqual([r.id for r in parsed], ["future", "week3", "last"])
         self.assertEqual(parsed[0].channel, "Das Erste HD")
         self.assertEqual(parsed[0].end, n + 1860)
         self.assertEqual(parsed[0].post_roll_seconds, 600)

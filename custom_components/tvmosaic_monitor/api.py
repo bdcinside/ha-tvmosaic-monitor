@@ -156,6 +156,7 @@ class Recording:
     priority: int | None = None
     production_year_source: str | None = None
     can_cancel: bool = False
+    episode_title_source: str | None = None
 
 
 @dataclass(frozen=True)
@@ -348,23 +349,85 @@ def positive(value: str | None) -> int | None:
     return result if result is not None and result > 0 else None
 
 
+EPG_COUNTRIES = r"(?:USA|US|UK|GB|D|DE|Deutschland|Österreich|A|AT|CH|F|FR|Frankreich|I|IT|Italien|E|ES|Spanien|CAN|CA|Kanada|AU|Australien|Japan|JP|S|SE|Schweden|DK|Dänemark|NO|Norwegen|NL|Niederlande|BE|Belgien|PL|Polen)"
+EPG_PRODUCTION_LINE = re.compile(
+    rf"(?:^|[,;]\s*){EPG_COUNTRIES}(?:\s*[/,-]\s*{EPG_COUNTRIES})*\s+((?:18|19|20)\d{{2}})\s*[.]?$",
+    re.IGNORECASE,
+)
+EPISODE_LABEL = re.compile(r"^(?:Episodentitel|Folgentitel|Episode title|Episode|Folge)\s*:\s*(.+)$", re.IGNORECASE)
+EPISODE_NUMBER_ONLY = re.compile(
+    r"^(?:Staffel\s*\d+(?:\s*[,;:/-]?\s*(?:Folge|Episode)\s*\d+)?|(?:Folge|Episode)\s*\d+|S\d+\s*E\d+|\d+)$",
+    re.IGNORECASE,
+)
+NON_TITLE_LINE = re.compile(r"^(?:Altersfreigabe|FSK|Genre|Produktionsjahr|Produktionsland|Regie|Besetzung|Darsteller|Staffel|Wiederholung|Erstausstrahlung)\b", re.IGNORECASE)
+
+
+def description_lines(program: ET.Element) -> list[str]:
+    """Normalize provider line breaks, including escaped HTML BR separators."""
+    desc = program.findtext("short_desc") or ""
+    desc = re.sub(r"<br\s*/?\s*>", "\n", desc, flags=re.IGNORECASE)
+    return [line.strip() for line in desc.splitlines() if line.strip()]
+
+
+def usable_episode_title(value: str | None, main_title: str | None) -> str | None:
+    candidate = " ".join((value or "").split()).strip()
+    if not candidate or candidate.casefold() in {"-", "–", "—", "unbekannt", "unknown", "n/a", "none"}:
+        return None
+    if candidate.casefold() == " ".join((main_title or "").split()).casefold():
+        return None
+    if EPISODE_NUMBER_ONLY.fullmatch(candidate):
+        return None
+    return candidate
+
+
+def extract_episode_title(program: ET.Element, main_title: str | None) -> tuple[str | None, str | None]:
+    """Prefer subname; use only recognizable editorial header lines as fallback."""
+    if title := usable_episode_title(program.findtext("subname"), main_title):
+        return title, "subname"
+
+    lines = description_lines(program)
+    for line in lines[:5]:
+        if (match := EPISODE_LABEL.fullmatch(line)) and (title := usable_episode_title(match.group(1), main_title)):
+            return title, "short_desc"
+
+    # Typical German DVB EPG format:
+    # Episode name
+    # Genre, production country YYYY
+    # Age rating
+    # Synopsis
+    # Do not extract arbitrary text from a long synopsis or from a headerless description.
+    for index, line in enumerate(lines[:4]):
+        if not EPG_PRODUCTION_LINE.search(line) or len(line) > 100:
+            continue
+        preceding = [
+            title for item in lines[:index]
+            if (title := usable_episode_title(item, main_title))
+        ]
+        if len(preceding) == 1:
+            candidate = preceding[0]
+            if (len(candidate) <= 150 and len(candidate.split()) <= 18
+                    and not candidate.endswith(".") and not NON_TITLE_LINE.match(candidate)
+                    and not EPG_PRODUCTION_LINE.search(candidate)):
+                return candidate, "short_desc"
+        # Only the first recognized production header is considered.
+        break
+    return None, None
+
+
 def editorial_metadata(program: ET.Element) -> tuple[int | None, str | None, int | None, int | None]:
     """Use only explicit editorial date lines, not years in the synopsis."""
-    desc = program.findtext("short_desc") or ""
+    lines = description_lines(program)
     year = positive(program.findtext("year"))
     if year is not None and not 1000 <= year <= 2100:
         year = None
     source = "year" if year else None
-    # Match a standalone EPG country/year line, e.g. "Dramedy, USA 2014".
-    countries = r"(?:USA|US|UK|GB|D|DE|Deutschland|Österreich|A|AT|CH|F|FR|Frankreich|I|IT|Italien|E|ES|Spanien|CAN|CA|Kanada|AU|Australien|Japan|JP|S|SE|Schweden|DK|Dänemark|NO|Norwegen|NL|Niederlande|BE|Belgien|PL|Polen)"
-    pattern = rf"(?:^|[,;]\s*){countries}(?:\s*[/,-]\s*{countries})*\s+((?:18|19|20)\d{{2}})\s*[.]?$"
-    for line in desc.splitlines()[:8]:
-        if match := re.search(pattern, line.strip(), re.IGNORECASE):
+    for line in lines[:8]:
+        if match := EPG_PRODUCTION_LINE.search(line):
             year, source = int(match.group(1)), "short_desc"
             break
     season = positive(program.findtext("season_num"))
     episode = positive(program.findtext("episode_num"))
-    text = (program.findtext("subname") or "") + "\n" + "\n".join(desc.splitlines()[:5])
+    text = (program.findtext("subname") or "") + "\n" + "\n".join(lines[:5])
     match = re.search(r"\bStaffel\s*(\d+)\s*[,;:/-]?\s*(?:Folge|Episode)\s*(\d+)\b|\bS(\d+)\s*E(\d+)\b", text, re.IGNORECASE)
     if match:
         season = season or positive(match.group(1) or match.group(3))
@@ -442,6 +505,7 @@ def parse_recordings(
             if epg_rule is not None:
                 series = flag(epg_rule, "repeat")
         year, year_source, season, episode = editorial_metadata(program)
+        episode_title, episode_title_source = extract_episode_title(program, title)
         end = start + duration
         recording_id = item.findtext("recording_id") or f"{channel_id}:{start}:{title}"
         parsed[recording_id] = Recording(
@@ -455,7 +519,8 @@ def parse_recordings(
             production_year=year,
             broadcast_type=broadcast_type,
             genre=genre,
-            episode_title=program.findtext("subname") or None,
+            episode_title=episode_title,
+            episode_title_source=episode_title_source,
             season=season,
             episode=episode,
             production_year_source=year_source,
@@ -492,6 +557,7 @@ class ArchivedRecording:
     episode: int | None
     genre: str | None
     broadcast_type: str
+    episode_title_source: str | None = None
 
 
 def parse_archived_recording(item: ET.Element) -> ArchivedRecording:
@@ -504,14 +570,17 @@ def parse_archived_recording(item: ET.Element) -> ArchivedRecording:
         raise APIError("Archive item has no valid start time")
     state = number(item.findtext("state"))
     year, source, season, episode = editorial_metadata(info)
+    main_title = info.findtext("name") or "Unknown title"
+    episode_title, episode_title_source = extract_episode_title(info, main_title)
     return ArchivedRecording(
-        oid, info.findtext("name") or "Unknown title",
+        oid, main_title,
         item.findtext("channel_name") or item.findtext("channel_id") or "Unknown channel",
         start, nonnegative(info.findtext("duration")), nonnegative(item.findtext("size")),
         state, state in (1, 2, 3) and flag(item, "can_be_deleted") is True,
-        year, source, info.findtext("subname") or None, season, episode,
+        year, source, episode_title, season, episode,
         info.findtext("categories") or None,
         "repeat" if flag(info, "repeat") else "premiere" if flag(info, "premiere") else "unmarked",
+        episode_title_source=episode_title_source,
     )
 
 

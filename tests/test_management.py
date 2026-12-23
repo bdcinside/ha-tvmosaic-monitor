@@ -26,6 +26,38 @@ class ManagementTest(unittest.TestCase):
         r = api.parse_archived_recording(item(desc="Im Jahr 2014 trifft sie einen Arzt."))
         self.assertEqual((r.production_year, r.production_year_source), (2026, "year"))
 
+    def test_archive_episode_title_from_description(self):
+        element = item(desc="Weißt du, wer du bist?\nDramedy, USA 2014\nAltersfreigabe: ab 6\nCristina rettet ihrem Patienten das Leben.")
+        info = element.find("video_info")
+        info.remove(info.find("subname"))
+        result = api.parse_archived_recording(element)
+        self.assertEqual((result.episode_title, result.episode_title_source), ("Weißt du, wer du bist?", "short_desc"))
+        self.assertEqual(result.production_year, 2014)
+
+    def test_timer_episode_title_from_description(self):
+        row = api.parse_xml("<recordings><recording><recording_id>real</recording_id><program><name>Grey's Anatomy</name><start_time>1900000000</start_time><duration>3300</duration><subname> </subname><short_desc>Weißt du, wer du bist?&lt;br/&gt;Dramedy, USA 2014&lt;br/&gt;Altersfreigabe: ab 6</short_desc></program></recording></recordings>")
+        parsed = api.parse_recordings(row,None,None,None)[0]
+        self.assertEqual((parsed.episode_title, parsed.episode_title_source), ("Weißt du, wer du bist?", "short_desc"))
+        self.assertEqual((parsed.production_year, parsed.production_year_source), (2014, "short_desc"))
+
+    def test_episode_title_source_priority_and_ambiguity(self):
+        def extract(desc, subtitle=None, series="Series"):
+            node = api.parse_xml("<program><name>Series</name></program>")
+            api.ET.SubElement(node, "short_desc").text = desc
+            if subtitle is not None:
+                api.ET.SubElement(node, "subname").text = subtitle
+            return api.extract_episode_title(node, series)
+        metadata = "Fallback title\nDramedy, USA 2014\nSynopsis"
+        self.assertEqual(extract(metadata, "Real title."), ("Real title.", "subname"))
+        self.assertEqual(extract(metadata, "Series"), ("Fallback title", "short_desc"))
+        self.assertEqual(extract("Staffel 10, Folge 17\nEpisodentitel: Real title.\nDramedy, USA 2014"), ("Real title.", "short_desc"))
+        self.assertEqual(extract("Dramedy, USA 2014\nPlot begins here"), (None, None))
+        self.assertEqual(extract("A plot sentence.\nUSA 2014"), (None, None))
+        self.assertEqual(extract("Series\nDramedy, USA 2014"), (None, None))
+        self.assertEqual(extract("First line\nSecond ambiguous line\nDramedy, USA 2014"), (None, None))
+        self.assertEqual(extract("Plot without metadata or title", "S10 E17"), (None, None))
+        self.assertEqual(extract("Staffel 10, Folge 17\nFallback title\nDramedy, USA 2014"), ("Fallback title", "short_desc"))
+
     def test_archive_permissions(self):
         self.assertTrue(api.parse_archived_recording(item()).can_delete)
         for state in (0, 9):

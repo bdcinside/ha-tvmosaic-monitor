@@ -246,6 +246,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
       for(const [key,,format] of cols){
         const td=this.element('td',format?format(r[key]):String(r[key]??'–'));
         if(key==='production_year'&&r.production_year_source)td.title=r.production_year_source==='short_desc'?'Produktionsangabe in EPG-Beschreibung':'Strukturiertes Jahresfeld';
+        if(key==='episode_title'&&r.episode_title_source)td.title=r.episode_title_source==='short_desc'?'Episodentitel aus EPG-Beschreibung':'Strukturiertes Episodentitelfeld';
         tr.append(td);
       }
       const action=this.element('td');

@@ -57,7 +57,7 @@ A sortable Home Assistant flex-table-card example is in `examples/recordings-das
 
 After updating the integration and restarting Home Assistant, register this dashboard resource once under **Settings → Dashboards → Resources → Add resource** (advanced mode may be necessary):
 
-- URL: `/tvmosaic_monitor/recordings-card.js?v=0.4.4`
+- URL: `/tvmosaic_monitor/recordings-card.js?v=0.4.5`
 - Type: JavaScript module
 
 Add a manual dashboard card using [examples/management-dashboard.yaml](examples/management-dashboard.yaml):
@@ -94,3 +94,8 @@ Server status 1001 ("invalid data") was observed when listing the archive using 
 ## Version 0.4.4: multi-select and movable confirmation button
 
 Both lists support selecting rows individually or selecting the eligible rows on a page. Planned timers may now be cancelled in batches (maximum 100), never deleting the series rule or a stored file. Archive deletion continues to require a known non-running state and explicit permission from TV Mosaic. The first dialog puts Continue in the center; the second dialog places the final action randomly on either side, with two safe cancellation buttons. A new stage-two server token binds the correct position, and no typed confirmation word is required. Existing tokens cannot be replayed. Update both the integration and the JavaScript resource to `?v=0.4.4`.
+
+
+## Version 0.4.5: episode-title fallback
+
+The optional `subname` field remains the preferred episode title for timers and archived recordings. Some EPG providers put the episode name only in `short_desc`, e.g. a title immediately above a production-country/year header. Recognizable editorial header lines or explicitly labelled episode titles are used as a fallback; arbitrary plot text, duplicate programme titles and number-only episode labels are not treated as titles. The title source is exposed as `episode_title_source` and in the table tooltip. Missing or ambiguous titles remain blank. No third-party metadata requests are made. Update the dashboard JavaScript resource query to `?v=0.4.5`.

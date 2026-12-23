@@ -57,7 +57,7 @@ A sortable Home Assistant flex-table-card example is in `examples/recordings-das
 
 After updating the integration and restarting Home Assistant, register this dashboard resource once under **Settings → Dashboards → Resources → Add resource** (advanced mode may be necessary):
 
-- URL: `/tvmosaic_monitor/recordings-card.js?v=0.4.6`
+- URL: `/tvmosaic_monitor/recordings-card.js?v=0.4.7`
 - Type: JavaScript module
 
 Add a manual dashboard card using [examples/management-dashboard.yaml](examples/management-dashboard.yaml):
@@ -119,3 +119,10 @@ grid_options:
 ```
 
 The independent `gap` setting applies only to the spacing between tables in `mode: both`. Refresh the JavaScript resource to `?v=0.4.6` after updating.
+
+
+## Version 0.4.7: compact row controls and frontend version
+
+Table row action buttons use a compact 20 px height, reduced horizontal padding, and no vertical button padding. Table checkboxes have a 13 px size without extra padding. This allows `cellspacing: 0` or `cellspacing: 2` to visibly reduce row height. Toolbar and confirmation-dialog buttons retain their larger size.
+
+The frontend version appears alongside the table pagination so you can verify the loaded JavaScript. Keep **only one** dashboard resource pointing at `/tvmosaic_monitor/recordings-card.js?v=0.4.7`; remove duplicate resources with older version queries and reload the browser frontend after updating the integration. If several versions are loaded, the first registered custom card can prevent the newer card code from being registered.

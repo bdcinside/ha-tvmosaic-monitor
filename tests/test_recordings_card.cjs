@@ -59,7 +59,10 @@ Card.prototype.render=realRender;
 const card=new Card();
 card.setConfig({mode:'planned',cellspacing:2});
 assert.ok(card.shadowRoot.find(el=>el.tag==='style').textContent.includes('th,td{padding:2px 10px'));
-assert.ok(card.shadowRoot.find(el=>el.tag==='style').textContent.includes('td button{padding:2px 12px}'));
+const css=card.shadowRoot.find(el=>el.tag==='style').textContent;
+assert.ok(css.includes('height:20px;min-height:0;max-height:20px;padding:0 6px'));
+assert.ok(css.includes('width:13px;height:13px;min-width:0;min-height:0;padding:0'));
+assert.ok(card.shadowRoot.find(el=>el.textContent==='Karte v0.4.7'));
 card.rows=[
   {id:'a',title:'Serie',channel:'TV',start:Math.floor(Date.now()/1000)+600,can_cancel:true},
   {id:'b',title:'Film',channel:'TV',start:Math.floor(Date.now()/1000)+1200,can_cancel:true}

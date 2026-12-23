@@ -1,4 +1,5 @@
 /* TV Mosaic recording manager, no external scripts or dependencies. */
+const TVMOSAIC_CARD_VERSION = "0.4.7";
 class TVMosaicRecordingsCard extends HTMLElement {
   constructor() {
     super();
@@ -200,11 +201,13 @@ class TVMosaicRecordingsCard extends HTMLElement {
       button,input{font:inherit;border:1px solid var(--divider-color,#999);border-radius:8px;padding:8px 12px;color:var(--primary-text-color);background:var(--card-background-color,#fff)}
       button{cursor:pointer} button:disabled{opacity:.45;cursor:default}
       .danger{color:var(--error-color,#b3261e);border-color:var(--error-color,#b3261e)}
-      .scroll{overflow:auto;max-height:70vh} table{width:100%;border-collapse:collapse;font-size:.88rem}
-      th,td{padding:${this.cellspacing}px 10px;text-align:left;border-bottom:1px solid var(--divider-color,#ddd);vertical-align:middle}
-      td button{padding:${Math.min(this.cellspacing,8)}px 12px} td input[type=checkbox],th input[type=checkbox]{margin:0}
+      .scroll{overflow:auto;max-height:70vh} table{width:100%;border-collapse:collapse;font-size:.88rem;line-height:1.15}
+      th,td{padding:${this.cellspacing}px 10px;text-align:left;border-bottom:1px solid var(--divider-color,#ddd);vertical-align:middle;line-height:1.15}
+      td:last-child{white-space:nowrap}
+      td button{font-size:.78rem;line-height:1;height:20px;min-height:0;max-height:20px;padding:0 6px;border-radius:4px;box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;vertical-align:middle;margin:0}
+      td input[type=checkbox],th input[type=checkbox]{width:13px;height:13px;min-width:0;min-height:0;padding:0;margin:0;box-sizing:border-box;vertical-align:middle}
       th{position:sticky;top:0;background:var(--secondary-background-color,#eee);white-space:nowrap;z-index:1}
-      th button{border:0;background:none;padding:0;white-space:nowrap;font-weight:600}
+      th button{border:0;background:none;padding:0;white-space:nowrap;font-weight:600;line-height:1.15;min-height:0;height:auto;margin:0}
       tbody tr:nth-child(even){background:var(--secondary-background-color,#f6f6f6)}
       tbody tr:hover{background:var(--table-row-alternative-background-color,var(--secondary-background-color,#eee))}
       .count,.muted{color:var(--secondary-text-color);font-size:.88rem}.message{white-space:pre-wrap;padding:10px;border-radius:8px;background:var(--secondary-background-color)}
@@ -266,7 +269,8 @@ class TVMosaicRecordingsCard extends HTMLElement {
     if(!visible.length&&!this.busy)card.append(this.element('p','Keine Aufnahmen in dieser Ansicht.'));
     const pagination=this.element('div',undefined,'toolbar');
     pagination.append(this.button('‹ Zurück',()=>{this.page--;this.render()},this.busy||this.page===0),this.element('span','Seite '+(this.page+1)+' / '+pages,'count'),this.button('Weiter ›',()=>{this.page++;this.render()},this.busy||this.page+1===pages));
-    if(this.lastLoaded)pagination.append(this.element('span','Stand: '+this.lastLoaded.toLocaleTimeString('de-DE'),'muted'));card.append(pagination);
+    if(this.lastLoaded)pagination.append(this.element('span','Stand: '+this.lastLoaded.toLocaleTimeString('de-DE'),'muted'));
+    pagination.append(this.element('span','Karte v'+TVMOSAIC_CARD_VERSION,'muted'));card.append(pagination);
   }
 }
 if(!customElements.get('tvmosaic-recordings-card'))customElements.define('tvmosaic-recordings-card',TVMosaicRecordingsCard);

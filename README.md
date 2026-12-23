@@ -57,7 +57,7 @@ A sortable Home Assistant flex-table-card example is in `examples/recordings-das
 
 After updating the integration and restarting Home Assistant, register this dashboard resource once under **Settings → Dashboards → Resources → Add resource** (advanced mode may be necessary):
 
-- URL: `/tvmosaic_monitor/recordings-card.js?v=0.4.1`
+- URL: `/tvmosaic_monitor/recordings-card.js?v=0.4.2`
 - Type: JavaScript module
 
 Add a manual dashboard card using [examples/management-dashboard.yaml](examples/management-dashboard.yaml):
@@ -79,3 +79,8 @@ These management functions have synthetic parser, paging and confirmation tests;
 ## Version 0.4.1: compact recording tables
 
 Use `mode: both` to show the planned and archive tables in a single card container without Card Mod. The optional numeric `gap` is the spacing in pixels (default 2). The individual modes `planned` and `archive` remain supported. The broadcast-type column (Ausstrahlung) is no longer displayed; its API metadata remains intact. Update the dashboard JavaScript resource query to `?v=0.4.1` after updating and restarting Home Assistant.
+
+
+## Version 0.4.2: text field keyboard handling
+
+Text fields stop keyboard event propagation to prevent Home Assistant global search and keyboard shortcuts from interrupting searches or confirmation words. Filtering updates only the table results, preserving the original focused field and cursor. Refresh the dashboard JavaScript resource query to `?v=0.4.2` after updating.

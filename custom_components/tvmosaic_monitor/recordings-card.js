@@ -83,6 +83,13 @@ class TVMosaicRecordingsCard extends HTMLElement {
     if (cls) e.className = cls;
     return e;
   }
+  isolateTextInput(input) {
+    // HA listens for single-key shortcuts on the window. Keep keyboard events
+    // inside these text fields without preventing normal input or editing.
+    for (const type of ['keydown', 'keypress', 'keyup']) {
+      input.addEventListener(type, event => event.stopPropagation());
+    }
+  }
   button(text, cb, disabled = false, danger = false) {
     const b = this.element('button', text, danger ? 'danger' : '');
     b.type = 'button'; b.disabled = disabled; b.addEventListener('click', cb); return b;
@@ -129,7 +136,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
     let input;
     if (typed) {
       dialog.append(this.element('p','Zur endgültigen Bestätigung „'+typed+'“ eingeben.'));
-      input=this.element('input'); input.setAttribute('aria-label','Bestätigungswort'); input.autocomplete='off'; dialog.append(input);
+      input=this.element('input'); input.setAttribute('aria-label','Bestätigungswort'); input.autocomplete='off'; this.isolateTextInput(input); dialog.append(input);
     }
     const actions=this.element('div',undefined,'toolbar');
     const cancel=this.button('Zurück',()=>dialog.close('cancel'));
@@ -189,14 +196,22 @@ class TVMosaicRecordingsCard extends HTMLElement {
     card.append(this.element('p','Experimenteller Konzeptnachweis · Keine Garantie für Fehlerfreiheit · Nutzung auf eigenes Risiko. Wichtige Aufnahmen vorher sichern.','notice'));
     const toolbar=this.element('div',undefined,'toolbar');
     const search=this.element('input');search.type='search';search.placeholder='Suchen nach Sender, Titel, Jahr …';search.value=this.query;search.disabled=this.busy;
-    search.addEventListener('input',()=>{this.query=search.value;this.page=0;this.render();const next=this.shadowRoot.querySelector('input[type=search]');next.focus();next.setSelectionRange?.(next.value.length,next.value.length)});
+    search.setAttribute('aria-label','Aufnahmen durchsuchen');
+    this.isolateTextInput(search);
+    const results=this.element('div');
+    search.addEventListener('input',()=>{this.query=search.value;this.page=0;this.renderResults(results)});
     toolbar.append(search,this.button('Aktualisieren',()=>this.load(),this.busy));
     if(this.archive) {
       const count=this.selected.size;
       toolbar.append(this.button(count+' ausgewählte löschen',()=>this.perform('delete',[...this.selected]),this.busy||!count||count>100,true),
         this.button('Auswahl aufheben',()=>{this.selected.clear();this.render()},this.busy||!count));
     }
-    card.append(toolbar);
+    card.append(toolbar, results);
+    this.renderResults(results);
+  }
+  renderResults(card) {
+    // Updating only the results keeps the same focused input and cursor.
+    card.replaceChildren();
     if(this.message) card.append(this.element('div',this.message,'message'+(this.error?' error':'')));
     const filtered=this.filtered(), limit=50, pages=Math.max(1,Math.ceil(filtered.length/limit)); this.page=Math.min(this.page,pages-1);
     const visible=filtered.slice(this.page*limit,(this.page+1)*limit);

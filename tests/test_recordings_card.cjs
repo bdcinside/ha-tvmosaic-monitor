@@ -4,21 +4,30 @@ const fs=require('node:fs');
 const vm=require('node:vm');
 const path=require('node:path');
 class Element {
-  constructor(){this.style={};this.children=[];this.isConnected=false;}
-  attachShadow(){this.shadowRoot=new Element();return this.shadowRoot;}
-  append(el){this.children.push(el);}
-  replaceChildren(...children){this.children=children;}
+  constructor(tag='host'){this.tag=tag;this.style={};this.children=[];this.isConnected=false;this.events={};this.attributes={};}
+  attachShadow(){this.shadowRoot=new Element('shadow');return this.shadowRoot;}
+  append(...children){for(const child of children){child.parent=this;this.children.push(child);}}
+  replaceChildren(...children){this.children=[];this.append(...children);}
+  setAttribute(name,value){this.attributes[name]=value;}
+  addEventListener(type,listener){(this.events[type]??=[]).push(listener);}
+  dispatch(type,event={}){for(const listener of this.events[type]||[])listener(event);}
+  find(predicate){if(predicate(this))return this;for(const child of this.children){const found=child.find(predicate);if(found)return found;}}
+  focus(){}
+  showModal(){}
+  close(value){this.returnValue=value;this.dispatch('close');}
+  remove(){if(this.parent)this.parent.children=this.parent.children.filter(x=>x!==this);}
 }
 const registry=new Map();
 const context={
   HTMLElement:Element,
   customElements:{get:name=>registry.get(name), define:(name,cls)=>registry.set(name,cls)},
   window:{},
-  document:{createElement:name=>registry.has(name)?new (registry.get(name))():new Element()}
+  document:{createElement:name=>registry.has(name)?new (registry.get(name))():new Element(name)}
 };
 vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../custom_components/tvmosaic_monitor/recordings-card.js'),'utf8'),context);
 const Card=registry.get('tvmosaic-recordings-card');
 // Stub full table rendering; test container configuration and actual column definitions.
+const realRender=Card.prototype.render;
 Card.prototype.render=function(){};
 const parent=new Card();
 parent.setConfig({mode:'both',gap:2,entry_id:'server-1'});
@@ -43,4 +52,41 @@ parent.setConfig({mode:'both'});
 assert.equal(parent.shadowRoot.children[0].style.gap,'2px');
 parent.setConfig({mode:'planned'});
 assert.equal(parent.getCardSize(),7);
-console.log('Recording card: compact layout and columns verified.');
+Card.prototype.render=realRender;
+const card=new Card();
+card.setConfig({mode:'planned'});
+card.rows=[
+  {id:'a',title:'Serie',channel:'TV',start:1735689600,can_cancel:true},
+  {id:'b',title:'Film',channel:'TV',start:1735776000,can_cancel:true}
+];
+card.render();
+const search=card.shadowRoot.find(el=>el.tag==='input'&&el.type==='search');
+function checkKeyboardIsolation(field){
+  for(const type of ['keydown','keypress','keyup']){
+    let stopped=false;
+    field.dispatch(type,{stopPropagation:()=>{stopped=true},preventDefault:()=>{throw Error('Must not prevent default')}});
+    assert.equal(stopped,true,type+' must be contained');
+  }
+}
+checkKeyboardIsolation(search);
+search.value='serie';
+search.dispatch('input');
+assert.equal(card.shadowRoot.find(el=>el.tag==='input'&&el.type==='search'),search,'Search input must not be replaced while typing');
+assert.equal(card.query,'serie');
+assert.equal(card.shadowRoot.find(el=>el.tag==='tbody').children.length,1);
+search.value='xserie';
+search.dispatch('input');
+assert.equal(card.shadowRoot.find(el=>el.tag==='input'&&el.type==='search'),search);
+assert.equal(card.shadowRoot.find(el=>el.tag==='tbody').children.length,0);
+const asked=card.ask('Test',[],'Löschen','LÖSCHEN');
+const word=card.shadowRoot.find(el=>el.attributes['aria-label']==='Bestätigungswort');
+checkKeyboardIsolation(word);
+word.value='LÖSCHEN';
+word.dispatch('input');
+const dialog=card.shadowRoot.find(el=>el.tag==='dialog');
+assert.equal(dialog.find(el=>el.tag==='button'&&el.textContent==='Löschen').disabled,false);
+dialog.close('cancel');
+asked.then(result=>{
+  assert.equal(result,false);
+  console.log('Recording card: compact layout, columns, keyboard isolation and stable search input verified.');
+});

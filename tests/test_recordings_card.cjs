@@ -73,7 +73,7 @@ const css=card.shadowRoot.find(el=>el.tag==='style').textContent;
 assert.ok(css.includes('height:auto;min-height:0;padding:0;border:0'));
 assert.ok(css.includes('td button.row-action{color:var(--error-color,#b3261e);font-weight:700}'));
 assert.ok(css.includes('width:13px;height:13px;min-width:0;min-height:0;padding:0'));
-assert.ok(card.shadowRoot.find(el=>el.textContent==='Karte v0.5.2'));
+assert.ok(card.shadowRoot.find(el=>el.textContent==='Karte v0.5.3'));
 card.rows=[
   {id:'a',title:'Serie',channel:'TV',start:Math.floor(Date.now()/1000)+600,can_cancel:true},
   {id:'b',title:'Film',channel:'TV',start:Math.floor(Date.now()/1000)+1200,can_cancel:true}
@@ -257,17 +257,19 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   liveRows[0].find(el=>el.textContent==='▶ Live').dispatch('click');
   const playerDialog=liveCard.shadowRoot.find(el=>el.className==='player-dialog');playerDialog.isConnected=true;
   assert.ok(playerDialog.find(el=>el.className==='play-advanced').open===false);
-  assert.ok(playerDialog.find(el=>el.className==='play-primary').textContent==='▶ Abspielen');
-  assert.ok(playerDialog.find(el=>el.textContent==='Original (LAN)'));
-  assert.ok(playerDialog.find(el=>el.textContent==='Transcodiert'));
+  const choices=playerDialog.find(el=>el.className==='play-actions');
+  assert.ok(choices.find(el=>el.textContent==='▶ Nativ / LAN'));
+  assert.ok(choices.find(el=>el.textContent==='▶ Transcodiert / In App'));
+  assert.equal(playerDialog.find(el=>el.attributes['aria-label']==='Native Wiedergabe').value,'link');
   assert.equal(playbackCalls.some(r=>r[0]==='open'),false,'Opening dialog does not tune a channel');
-  playerDialog.find(el=>el.attributes['aria-label']==='Wiedergabeziel').value='link';
-  playerDialog.find(el=>el.textContent==='▶ Abspielen').dispatch('click');
+  choices.find(el=>el.textContent==='▶ Nativ / LAN').dispatch('click');
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(playbackCalls.filter(r=>r[0]==='open').length,1);
   assert.equal(playbackCalls.find(r=>r[0]==='open')[1].kind,'live');
   assert.equal(playbackCalls.find(r=>r[0]==='open')[1].mode,'native');
   assert.ok(playerDialog.find(el=>el.textContent==='Direktlink öffnen'));
+  assert.equal(choices.hidden,true);
+  assert.equal(playerDialog.find(el=>el.className==='play-controls').hidden,true);
   assert.equal(playerDialog.find(el=>el.tag==='video'),undefined,'A link-only target must not launch a second stream');
   playerDialog.find(el=>el.attributes['aria-label']==='Live-Wiedergabe beenden').dispatch('click');
   await new Promise(resolve=>setImmediate(resolve));
@@ -275,12 +277,24 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   liveCard.hlsComponent=async()=>false;
   liveCard.shadowRoot.find(el=>el.textContent==='▶ Live').dispatch('click');
   const simpleDialog=liveCard.shadowRoot.find(el=>el.className==='player-dialog');simpleDialog.isConnected=true;
-  simpleDialog.find(el=>el.textContent==='▶ Abspielen').dispatch('click');
+  simpleDialog.find(el=>el.textContent==='▶ Transcodiert / In App').dispatch('click');
   await new Promise(resolve=>setImmediate(resolve));
-  assert.equal(playbackCalls.filter(r=>r[0]==='open').at(-1)[1].mode,'transcoded','One-click dashboard playback defaults to HLS');
+  assert.equal(playbackCalls.filter(r=>r[0]==='open').at(-1)[1].mode,'transcoded','In-app launch always uses HLS');
   assert.equal(playbackCalls.filter(r=>r[0]==='open').at(-1)[1].height,720);
-  assert.equal(simpleDialog.find(el=>el.className==='play-primary').hidden,true);
+  assert.equal(simpleDialog.find(el=>el.className==='play-actions').hidden,true);
+  assert.ok(simpleDialog.find(el=>el.tag==='video'),'In-app fallback creates embedded video');
+  assert.equal(simpleDialog.find(el=>el.className==='play-advanced').open,false);
   simpleDialog.find(el=>el.attributes['aria-label']==='Live-Wiedergabe beenden').dispatch('click');
+  await new Promise(resolve=>setImmediate(resolve));
+  // Expert original-in-browser attempt is opt-in and does not request transcoding.
+  liveCard.shadowRoot.find(el=>el.textContent==='▶ Live').dispatch('click');
+  const nativeDialog=liveCard.shadowRoot.find(el=>el.className==='player-dialog');nativeDialog.isConnected=true;
+  nativeDialog.find(el=>el.attributes['aria-label']==='Native Wiedergabe').value='browser';
+  nativeDialog.find(el=>el.textContent==='▶ Nativ / LAN').dispatch('click');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(playbackCalls.filter(r=>r[0]==='open').at(-1)[1].mode,'native');
+  assert.ok(nativeDialog.find(el=>el.tag==='video'));
+  nativeDialog.find(el=>el.attributes['aria-label']==='Live-Wiedergabe beenden').dispatch('click');
   await new Promise(resolve=>setImmediate(resolve));
   unified.serverInfo={version:'8.0.0',free_gib:188.33,used_gib:1577.01,total_gib:1765.34,tuners_in_use:1,tuners_configured:2,tuners_detected:4};
   unified.progressCache.set('same',{position:1800,at:Date.now()});

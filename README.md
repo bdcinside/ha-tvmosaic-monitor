@@ -57,7 +57,7 @@ A sortable Home Assistant flex-table-card example is in `examples/recordings-das
 
 After updating the integration and restarting Home Assistant, register this dashboard resource once under **Settings → Dashboards → Resources → Add resource** (advanced mode may be necessary):
 
-- URL: `/tvmosaic_monitor/recordings-card.js?v=0.5.2`
+- URL: `/tvmosaic_monitor/recordings-card.js?v=0.5.3`
 - Type: JavaScript module
 
 Add a manual dashboard card using [examples/management-dashboard.yaml](examples/management-dashboard.yaml):
@@ -216,3 +216,8 @@ The programme information dialog uses 75% of the viewport width (94% on narrow p
 ## Version 0.5.2: simpler playback dialog
 
 One primary Play button, a resume checkbox only when a stored position exists, and a top-right close button replace the technical controls in the default view. Original/transcoded, resolution, destination and links remain accessible under Weitere Optionen. Dashboard playback defaults to server-side HLS at 720p; an external player or direct link defaults to the native stream unless explicitly overridden. No playback engine, codec, license or backend is changed. The optional HA player integration and explicit resume saving remain available. Update the frontend module resource to `/tvmosaic_monitor/recordings-card.js?v=0.5.2`.
+
+
+## Version 0.5.3: explicit playback paths
+
+Two prominent launch buttons replace the ambiguous single Play button: **Nativ / LAN** provides the unmodified original stream (direct link for VLC/Kodi by default), while **Transcodiert / In App** plays server-transcoded HLS directly in Home Assistant (720p by default). Advanced options allow a different HLS resolution, a native browser playback attempt when the browser supports the source format, or an optional configured HA media player as the native destination. No new player library or codec is bundled. Native playback in the browser is not guaranteed. The resume checkbox applies to embedded playback, not external links; live external sessions require the dialog to remain open. The existing card YAML is unchanged. Set the module resource to `/tvmosaic_monitor/recordings-card.js?v=0.5.3`.

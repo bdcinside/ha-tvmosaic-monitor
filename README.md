@@ -57,7 +57,7 @@ A sortable Home Assistant flex-table-card example is in `examples/recordings-das
 
 After updating the integration and restarting Home Assistant, register this dashboard resource once under **Settings → Dashboards → Resources → Add resource** (advanced mode may be necessary):
 
-- URL: `/tvmosaic_monitor/recordings-card.js?v=0.4.5`
+- URL: `/tvmosaic_monitor/recordings-card.js?v=0.4.6`
 - Type: JavaScript module
 
 Add a manual dashboard card using [examples/management-dashboard.yaml](examples/management-dashboard.yaml):
@@ -99,3 +99,23 @@ Both lists support selecting rows individually or selecting the eligible rows on
 ## Version 0.4.5: episode-title fallback
 
 The optional `subname` field remains the preferred episode title for timers and archived recordings. Some EPG providers put the episode name only in `short_desc`, e.g. a title immediately above a production-country/year header. Recognizable editorial header lines or explicitly labelled episode titles are used as a fallback; arbitrary plot text, duplicate programme titles and number-only episode labels are not treated as titles. The title source is exposed as `episode_title_source` and in the table tooltip. Missing or ambiguous titles remain blank. No third-party metadata requests are made. Update the dashboard JavaScript resource query to `?v=0.4.5`.
+
+
+## Version 0.4.6: configurable compact table rows
+
+Each table now accepts the numeric YAML option `cellspacing` (0–32 pixels, default 9). It controls the **vertical padding inside cells**, including shorter row action buttons, while retaining the horizontal padding and collapsed table borders. For a compact layout use `cellspacing: 2` in each individual card or in the combined card:
+
+```yaml
+type: vertical-stack
+cards:
+  - type: custom:tvmosaic-recordings-card
+    mode: planned
+    cellspacing: 2
+  - type: custom:tvmosaic-recordings-card
+    mode: archive
+    cellspacing: 2
+grid_options:
+  columns: full
+```
+
+The independent `gap` setting applies only to the spacing between tables in `mode: both`. Refresh the JavaScript resource to `?v=0.4.6` after updating.

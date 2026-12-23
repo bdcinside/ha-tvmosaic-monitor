@@ -30,7 +30,7 @@ const Card=registry.get('tvmosaic-recordings-card');
 const realRender=Card.prototype.render;
 Card.prototype.render=function(){};
 const parent=new Card();
-parent.setConfig({mode:'both',gap:2,entry_id:'server-1'});
+parent.setConfig({mode:'both',gap:2,cellspacing:2,entry_id:'server-1'});
 const container=parent.shadowRoot.children[0];
 assert.equal(container.style.display,'grid');
 assert.equal(container.style.gap,'2px');
@@ -39,6 +39,9 @@ assert.equal(container.children[0].config.mode,'planned');
 assert.equal(container.children[1].config.mode,'archive');
 assert.equal(container.children[0].entryId,'server-1');
 assert.equal(container.children[1].entryId,'server-1');
+assert.equal(container.children[0].cellspacing,2);
+assert.equal(container.children[1].cellspacing,2);
+assert.throws(()=>parent.setConfig({mode:'both',cellspacing:'2px'}));
 const hass={};
 parent.hass=hass;
 for (const child of container.children) {
@@ -54,7 +57,9 @@ parent.setConfig({mode:'planned'});
 assert.equal(parent.getCardSize(),7);
 Card.prototype.render=realRender;
 const card=new Card();
-card.setConfig({mode:'planned'});
+card.setConfig({mode:'planned',cellspacing:2});
+assert.ok(card.shadowRoot.find(el=>el.tag==='style').textContent.includes('th,td{padding:2px 10px'));
+assert.ok(card.shadowRoot.find(el=>el.tag==='style').textContent.includes('td button{padding:2px 12px}'));
 card.rows=[
   {id:'a',title:'Serie',channel:'TV',start:Math.floor(Date.now()/1000)+600,can_cancel:true},
   {id:'b',title:'Film',channel:'TV',start:Math.floor(Date.now()/1000)+1200,can_cancel:true}

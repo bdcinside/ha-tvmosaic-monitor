@@ -9,6 +9,11 @@ class TVMosaicRecordingsCard extends HTMLElement {
   }
   setConfig(config) {
     if (!['planned','archive','both'].includes(config.mode)) throw new Error('mode: planned, archive oder both erforderlich');
+    const cellspacing = config.cellspacing ?? 9;
+    if (typeof cellspacing !== 'number' || !Number.isFinite(cellspacing) || cellspacing < 0 || cellspacing > 32) {
+      throw new Error('cellspacing muss zwischen 0 und 32 Pixeln liegen');
+    }
+    this.cellspacing = cellspacing;
     this.config = config; this.entryId = config.entry_id; this.rows = [];
     this.selected.clear(); this.page = 0; this.loaded = false; this.listError = false;
     this.direction = config.mode === 'archive' ? -1 : 1;
@@ -25,7 +30,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
       for (const mode of ['planned', 'archive']) {
         const card = document.createElement('tvmosaic-recordings-card');
         card.style.minWidth = '0';
-        card.setConfig({mode, ...(config.entry_id ? {entry_id:config.entry_id} : {})});
+        card.setConfig({mode, cellspacing, ...(config.entry_id ? {entry_id:config.entry_id} : {})});
         this.subcards.push(card);
         if (this._hass) card.hass = this._hass;
         container.append(card);
@@ -196,7 +201,8 @@ class TVMosaicRecordingsCard extends HTMLElement {
       button{cursor:pointer} button:disabled{opacity:.45;cursor:default}
       .danger{color:var(--error-color,#b3261e);border-color:var(--error-color,#b3261e)}
       .scroll{overflow:auto;max-height:70vh} table{width:100%;border-collapse:collapse;font-size:.88rem}
-      th,td{padding:9px 10px;text-align:left;border-bottom:1px solid var(--divider-color,#ddd);vertical-align:middle}
+      th,td{padding:${this.cellspacing}px 10px;text-align:left;border-bottom:1px solid var(--divider-color,#ddd);vertical-align:middle}
+      td button{padding:${Math.min(this.cellspacing,8)}px 12px} td input[type=checkbox],th input[type=checkbox]{margin:0}
       th{position:sticky;top:0;background:var(--secondary-background-color,#eee);white-space:nowrap;z-index:1}
       th button{border:0;background:none;padding:0;white-space:nowrap;font-weight:600}
       tbody tr:nth-child(even){background:var(--secondary-background-color,#f6f6f6)}

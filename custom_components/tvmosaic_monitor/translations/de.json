@@ -1,0 +1,90 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "TV Mosaic verbinden",
+        "description": "Serveradresse im lokalen Netzwerk eingeben.",
+        "data": {
+          "host": "Host / IP-Adresse",
+          "port": "Port",
+          "username": "Benutzername (optional)",
+          "password": "Passwort (optional)"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Anmeldung erneuern",
+        "data": {
+          "username": "Benutzername",
+          "password": "Passwort"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Verbindung zu TV Mosaic fehlgeschlagen.",
+      "invalid_auth": "Anmeldung fehlgeschlagen."
+    },
+    "abort": {
+      "already_configured": "Server ist bereits eingerichtet.",
+      "wrong_account": "Der Server hat eine andere Installations-ID.",
+      "reauth_successful": "Anmeldung aktualisiert."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "version": {
+        "name": "Version"
+      },
+      "detected": {
+        "name": "Erkannte Tuner"
+      },
+      "configured": {
+        "name": "Konfigurierte Tuner"
+      },
+      "streaming": {
+        "name": "Belegte Tuner"
+      },
+      "channel_count": {
+        "name": "Aktive Sender"
+      },
+      "disk_free": {
+        "name": "Aufnahmespeicher frei"
+      },
+      "disk_total": {
+        "name": "Aufnahmespeicher gesamt"
+      },
+      "state": {
+        "name": "Gerätezustand"
+      },
+      "status": {
+        "name": "Aktivität"
+      },
+      "channels": {
+        "name": "Aktive Sender"
+      },
+      "strength": {
+        "name": "Signalstärke"
+      },
+      "quality": {
+        "name": "Signalqualität"
+      },
+      "bitrate": {
+        "name": "Bitrate"
+      },
+      "consumers": {
+        "name": "Stream-Abnehmer"
+      },
+      "packets": {
+        "name": "Pakete"
+      },
+      "errors": {
+        "name": "Paketfehler"
+      },
+      "dscnt": {
+        "name": "Unterbrechungen"
+      },
+      "lock": {
+        "name": "Signal-Lock"
+      }
+    }
+  }
+}

@@ -1,0 +1,90 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to TV Mosaic",
+        "description": "Enter the server address on your local network.",
+        "data": {
+          "host": "Host / IP address",
+          "port": "Port",
+          "username": "Username (optional)",
+          "password": "Password (optional)"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Reauthenticate",
+        "data": {
+          "username": "Username",
+          "password": "Password"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not connect to TV Mosaic.",
+      "invalid_auth": "Authentication failed."
+    },
+    "abort": {
+      "already_configured": "Server already configured.",
+      "wrong_account": "This is a different server installation.",
+      "reauth_successful": "Authentication updated."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "version": {
+        "name": "Version"
+      },
+      "detected": {
+        "name": "Detected tuners"
+      },
+      "configured": {
+        "name": "Configured tuners"
+      },
+      "streaming": {
+        "name": "Streaming tuners"
+      },
+      "channel_count": {
+        "name": "Active channels"
+      },
+      "disk_free": {
+        "name": "Recording disk free"
+      },
+      "disk_total": {
+        "name": "Recording disk total"
+      },
+      "state": {
+        "name": "Device state"
+      },
+      "status": {
+        "name": "Activity"
+      },
+      "channels": {
+        "name": "Active channels"
+      },
+      "strength": {
+        "name": "Signal strength"
+      },
+      "quality": {
+        "name": "Signal quality"
+      },
+      "bitrate": {
+        "name": "Bitrate"
+      },
+      "consumers": {
+        "name": "Consumers"
+      },
+      "packets": {
+        "name": "Packets"
+      },
+      "errors": {
+        "name": "Packet errors"
+      },
+      "dscnt": {
+        "name": "Discontinuities"
+      },
+      "lock": {
+        "name": "Signal lock"
+      }
+    }
+  }
+}

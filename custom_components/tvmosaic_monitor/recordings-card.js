@@ -5,12 +5,12 @@ class TVMosaicRecordingsCard extends HTMLElement {
     this.attachShadow({mode: 'open'});
     this.rows = []; this.selected = new Set(); this.query = '';
     this.sortKey = 'start'; this.direction = 1; this.page = 0;
-    this.busy = false; this.loaded = false; this.message = ''; this.error = false;
+    this.busy = false; this.loaded = false; this.message = ''; this.error = false; this.listError = false;
   }
   setConfig(config) {
     if (!['planned','archive','both'].includes(config.mode)) throw new Error('mode: planned, archive oder both erforderlich');
     this.config = config; this.entryId = config.entry_id; this.rows = [];
-    this.selected.clear(); this.page = 0; this.loaded = false;
+    this.selected.clear(); this.page = 0; this.loaded = false; this.listError = false;
     this.direction = config.mode === 'archive' ? -1 : 1;
     this.subcards = [];
     if (config.mode === 'both') {
@@ -68,13 +68,14 @@ class TVMosaicRecordingsCard extends HTMLElement {
     this.render();
     try {
       const result = await this.call('list', this.archive ? 'delete' : 'cancel');
-      this.rows = result.rows;
+      this.rows = result.rows; this.listError = false;
       const eligible = new Set(this.rows.filter(r=>r.can_delete).map(r=>r.id));
       this.selected = new Set([...this.selected].filter(id=>eligible.has(id)));
       this.lastLoaded = new Date();
     } catch (e) {
-      this.rows = []; this.selected.clear();
-      this.message = 'Liste konnte nicht geladen werden: ' + (e.message || e); this.error = true;
+      this.rows = []; this.selected.clear(); this.lastLoaded = null; this.listError = true;
+      const message = 'Liste konnte nicht geladen werden: ' + (e.message || e);
+      this.message = preserve && this.message ? this.message + '\n' + message : message; this.error = true;
     } finally { this.busy = false; this.render(); }
   }
   element(tag, text, cls) {
@@ -213,6 +214,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
     // Updating only the results keeps the same focused input and cursor.
     card.replaceChildren();
     if(this.message) card.append(this.element('div',this.message,'message'+(this.error?' error':'')));
+    if(this.listError && !this.busy) return;
     const filtered=this.filtered(), limit=50, pages=Math.max(1,Math.ceil(filtered.length/limit)); this.page=Math.min(this.page,pages-1);
     const visible=filtered.slice(this.page*limit,(this.page+1)*limit);
     const count=this.element('div',this.busy?'TV Mosaic wird abgefragt …':filtered.length+' von '+this.rows.length+' Aufnahmen'+(this.archive?' · '+this.selected.size+' ausgewählt (max. 100 pro Löschvorgang)':''),'count');card.append(count);

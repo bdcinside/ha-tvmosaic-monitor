@@ -11,5 +11,5 @@
   "issue_tracker": "https://github.com/bdcinside/ha-tvmosaic-monitor/issues",
   "requirements": [],
   "dependencies": ["http", "websocket_api"],
-  "version": "0.4.2"
+  "version": "0.4.3"
 }

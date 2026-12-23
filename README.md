@@ -57,7 +57,7 @@ A sortable Home Assistant flex-table-card example is in `examples/recordings-das
 
 After updating the integration and restarting Home Assistant, register this dashboard resource once under **Settings → Dashboards → Resources → Add resource** (advanced mode may be necessary):
 
-- URL: `/tvmosaic_monitor/recordings-card.js?v=0.4.2`
+- URL: `/tvmosaic_monitor/recordings-card.js?v=0.4.3`
 - Type: JavaScript module
 
 Add a manual dashboard card using [examples/management-dashboard.yaml](examples/management-dashboard.yaml):
@@ -68,7 +68,7 @@ mode: both
 gap: 2
 ```
 
-The planned list shows the next 28 days; the archive uses the date-sorted recorded-TV container and retrieves pages on demand. Both have search, sortable columns, paging and explicit refresh. An optional `entry_id` per card selects the Home Assistant config entry if multiple TV Mosaic servers are configured. The existing flex-table-card remains supported for read-only observation.
+The planned list shows the next 28 days; the archive discovers the built-in recorder and uses its date-sorted recorded-TV container, with paged reading for oversized responses. Both have search, sortable columns, paging and explicit refresh. An optional `entry_id` per card selects the Home Assistant config entry if multiple TV Mosaic servers are configured. The existing flex-table-card remains supported for read-only observation.
 
 The first confirmation displays exact titles and dates; the second requires a typed action word. Both steps are enforced by short-lived, single-use, user- and config-entry-bound server tokens. Only HA administrators can use these commands. The server re-reads current objects before executing and never sends a schedule-removal command. The planned list cancels **one** timer; an active recording can be stopped in the archive, separately from deletion. Deletion is restricted to recorded-TV objects explicitly deletable and in a known non-running state. Multiple rows may be selected across pages and filters; up to 100 deletions per action. Partial failures are reported; no automatic retry. An API acknowledgement is not proof of filesystem deletion; refresh the archive to verify. Use a disposable test recording before operating on valuable recordings.
 
@@ -84,3 +84,8 @@ Use `mode: both` to show the planned and archive tables in a single card contain
 ## Version 0.4.2: text field keyboard handling
 
 Text fields stop keyboard event propagation to prevent Home Assistant global search and keyboard shortcuts from interrupting searches or confirmation words. Filtering updates only the table results, preserving the original focused field and cursor. Refresh the dashboard JavaScript resource query to `?v=0.4.2` after updating.
+
+
+## Version 0.4.3: archive discovery
+
+Server status 1001 ("invalid data") was observed when listing the archive using the fixed date-container suffix alone. Discover the built-in recorder's actual object ID from the root playback container first and append the by-date suffix, matching the Kodi client. The normal read uses the client's unfiltered object request, with a bounded 16 MiB response and paged fallback for oversized archives. The dashboard now distinguishes an unavailable archive from an empty successful listing. Recording-management confirmation requirements are unchanged.

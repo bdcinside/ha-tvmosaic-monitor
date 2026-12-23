@@ -91,11 +91,70 @@ class ManagementTest(unittest.TestCase):
             ])
         asyncio.run(run())
 
+    def test_archive_discovery_matches_kodi(self):
+        class Reply:
+            status = 200
+            def __init__(self, content):
+                self.content = self
+                self.payload = content
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): return None
+            async def iter_chunked(self, size): yield self.payload.encode()
+        class Session:
+            def __init__(self): self.calls = []
+            def post(self, url, **kwargs):
+                data = kwargs["data"]
+                xml = api.parse_xml(data["xml_param"])
+                fields = {e.tag:e.text or "" for e in xml}
+                self.calls.append((data["command"], xml.tag, fields))
+                if fields["object_id"] == "":
+                    payload = '<object><containers><container><object_id>unrelated:</object_id><source_id>other</source_id></container><container><object_id>recorder-prefix:</object_id><source_id>'+api.RECORDER_SOURCE_ID.lower()+'</source_id></container></containers></object>'
+                elif fields["object_id"] == "recorder-prefix:" + api.RECORDINGS_BY_DATE_ID:
+                    payload = api.ET.tostring(api.parse_xml("<object><items/></object>"), encoding="unicode")
+                    root = api.parse_xml(payload)
+                    root.find("items").append(item(oid="file-1"))
+                    payload = api.ET.tostring(root, encoding="unicode")
+                else:
+                    return Reply("<response><status_code>1001</status_code></response>")
+                return Reply("<response><status_code>0</status_code><xml_result>"+payload+"</xml_result></response>")
+        async def run():
+            session=Session()
+            rows=await api.TVMosaicClient(session,"localhost").list_archive()
+            self.assertEqual([r.id for r in rows],["file-1"])
+            self.assertEqual(session.calls,[
+                ("get_object","object_requester",{"object_id":"","children_request":"true","server_address":"localhost"}),
+                ("get_object","object_requester",{"object_id":"recorder-prefix:"+api.RECORDINGS_BY_DATE_ID,"children_request":"true","server_address":"localhost"}),
+            ])
+        asyncio.run(run())
+
+    def test_no_recorder_is_not_empty_archive(self):
+        class Fake(api.TVMosaicClient):
+            async def request(self, command, **fields):
+                assert command == "get_object" and fields["object_id"] == ""
+                return api.parse_xml("<object><containers/></object>")
+        with self.assertRaisesRegex(api.APIError,"recorder could not be uniquely discovered"):
+            asyncio.run(Fake(None,"localhost").list_archive())
+
+    def test_empty_archive(self):
+        class Fake(api.TVMosaicClient):
+            async def request(self, command, **fields):
+                if not fields["object_id"]:
+                    return api.parse_xml(f"<object><containers><container><object_id>recorder:</object_id><source_id>{api.RECORDER_SOURCE_ID}</source_id></container></containers></object>")
+                assert fields["object_id"] == "recorder:" + api.RECORDINGS_BY_DATE_ID
+                return api.parse_xml("<object><items/></object>")
+        self.assertEqual(asyncio.run(Fake(None,"localhost").list_archive()),())
+
     def test_paged_archive(self):
         class Fake(api.TVMosaicClient):
             async def request(self, command, **fields):
                 assert command == "get_object"
-                start = int(fields["start_position"])
+                if not fields["object_id"]:
+                    return api.parse_xml(f"<object><containers><container><object_id>recorder:</object_id><source_id>{api.RECORDER_SOURCE_ID}</source_id></container></containers></object>")
+                assert fields["object_id"] == "recorder:" + api.RECORDINGS_BY_DATE_ID
+                if "requested_count" not in fields:
+                    raise api.ResponseTooLarge("XML response too large")
+                assert fields["requested_count"] == "100"
+                start = int(fields.get("start_position", "0"))
                 root = api.parse_xml("<object><items/></object>")
                 for i in range(start,min(101,start+100)):
                     root.find("items").append(item(oid=str(i)))

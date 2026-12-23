@@ -12,6 +12,9 @@ from yarl import URL
 
 NS = "http://www.dvblogic.com"
 MAX_RESPONSE = 2 * 1024 * 1024
+MAX_ARCHIVE_RESPONSE = 16 * 1024 * 1024
+RECORDER_SOURCE_ID = "8F94B459-EFC0-4D91-9B29-EC3D72E92677"
+RECORDINGS_BY_DATE_ID = "F6F08949-2A07-4074-9E9D-423D877270BB"
 COMMANDS = {
     "get_server_info": "server_info",
     "get_devices": "devices",
@@ -42,6 +45,10 @@ EPG_CONFIRMATION_SECONDS = 600
 
 class APIError(Exception):
     """Server or protocol error."""
+
+
+class ResponseTooLarge(APIError):
+    """Read response exceeds the bounded size limit."""
 
 
 class AuthError(APIError):
@@ -528,12 +535,12 @@ class TVMosaicClient:
             ET.SubElement(root, key).text = value
         params = {
             "command": command,
-            "xml_param": ET.tostring(root, encoding="unicode"),
+            "xml_param": ET.tostring(root, encoding="unicode", short_empty_elements=command != "get_object"),
         }
         try:
             async with self.session.post(
                 self.url, data=params, auth=self.auth,
-                timeout=aiohttp.ClientTimeout(total=20 if command == "force_epg_update" else 8), allow_redirects=False,
+                timeout=aiohttp.ClientTimeout(total=30 if command == "get_object" else 20 if command == "force_epg_update" else 8), allow_redirects=False,
             ) as response:
                 if response.status in (401, 403):
                     raise AuthError("HTTP authentication failed")
@@ -542,8 +549,8 @@ class TVMosaicClient:
                 chunks = bytearray()
                 async for chunk in response.content.iter_chunked(65536):
                     chunks.extend(chunk)
-                    if len(chunks) > MAX_RESPONSE:
-                        raise APIError("XML response too large")
+                    if len(chunks) > (MAX_ARCHIVE_RESPONSE if command == "get_object" else MAX_RESPONSE):
+                        raise ResponseTooLarge("XML response too large")
                 return parse_response(chunks.decode("utf-8-sig"), expected)
         except (aiohttp.ClientError, asyncio.TimeoutError, UnicodeError) as exc:
             raise APIError("Connection or response failed") from exc
@@ -557,34 +564,64 @@ class TVMosaicClient:
         )
         return upcoming_recordings(parse_recordings(timers, schedules, channels, settings), time.time()) or ()
 
+    async def _archive_object_id(self) -> str:
+        """Discover the actual recorder prefix, as the TV Mosaic PVR client does."""
+        root = await self.request(
+            "get_object", object_id="", children_request="true", server_address=self.host,
+        )
+        candidates = [
+            container.findtext("object_id")
+            for container in root.findall("containers/container")
+            if (container.findtext("source_id") or "").strip().upper() == RECORDER_SOURCE_ID
+            and container.findtext("object_id")
+        ]
+        if len(set(candidates)) != 1:
+            raise APIError("Built-in TV Mosaic recorder could not be uniquely discovered")
+        # This is the recorder's object ID, not its fixed source-type GUID.
+        return candidates[0] + RECORDINGS_BY_DATE_ID
+
+    @staticmethod
+    def _archive_page(result: ET.Element) -> list[ArchivedRecording]:
+        items = result.find("items")
+        if items is None:
+            if result.find("containers/container") is not None:
+                raise APIError("Archive is not a flat recorded-TV list")
+            return []
+        return [parse_archived_recording(item) for item in items.findall("recorded_tv")]
+
     async def list_archive(self) -> tuple[ArchivedRecording, ...]:
-        """Enumerate the flat date container, keeping only actual recorded TV items."""
+        """Resolve the recorder first, then request the actual by-date object."""
+        archive_id = await self._archive_object_id()
+        fields = {"object_id": archive_id, "children_request": "true", "server_address": self.host}
         rows = {}
-        position = 0
-        while True:
-            result = await self.request(
-                "get_object", object_id="F6F08949-2A07-4074-9E9D-423D877270BB",
-                object_type="1", item_type="0", start_position=str(position),
-                requested_count="100", children_request="true", server_address=self.host,
-            )
-            items = result.find("items")
-            if items is None:
-                if result.find("containers/container") is not None:
-                    raise APIError("Archive is not a flat recorded-TV list")
-                break
-            page = items.findall("recorded_tv")
-            if not page:
-                break
-            for item in page:
-                row = parse_archived_recording(item)
+
+        def add_page(page: list[ArchivedRecording]) -> None:
+            for row in page:
                 if row.id in rows:
-                    raise APIError("Archive pagination repeated an ID; refresh before managing recordings")
+                    raise APIError("Archive returned repeated object IDs; refresh before managing recordings")
                 rows[row.id] = row
-            position += len(page)
-            if position > 20000:
-                raise APIError("Archive size exceeds safety limit")
-            if len(page) < 100:
-                break
+                if len(rows) > 20000:
+                    raise APIError("Archive size exceeds safety limit")
+
+        try:
+            # Match the working Kodi client: no restrictive object/item filters
+            # or page parameters on a normal request.
+            result = await self.request("get_object", **fields)
+        except ResponseTooLarge:
+            # Only large archives need paging. Do not retry destructive operations.
+            position = 0
+            while True:
+                page_fields = {**fields, "requested_count": "100"}
+                if position:
+                    page_fields["start_position"] = str(position)
+                result = await self.request("get_object", **page_fields)
+                page = self._archive_page(result)
+                add_page(page)
+                position += len(page)
+                if len(page) < 100:
+                    break
+        else:
+            add_page(self._archive_page(result))
         return tuple(sorted(rows.values(), key=lambda row: (row.start, row.id), reverse=True))
 
     async def refresh_epg(self, on_change=None) -> None:

@@ -68,13 +68,6 @@ columns:
     align: right
     sort_unmodified: true
     modify: "x == null ? '–' : x"
-  - name: Ausstrahlung
-    id: ausstrahlung
-    data: recordings.broadcast_type
-    sort_unmodified: true
-    modify: >-
-      x === 'repeat' ? '<span style="color:var(--secondary-text-color)">Wiederholung</span>' :
-      x === 'premiere' ? '<span style="color:var(--success-color,#219653);font-weight:600">Premiere</span>' : '–'
   - name: Genre
     id: genre
     data: recordings.genre

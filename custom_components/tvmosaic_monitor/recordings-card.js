@@ -8,21 +8,50 @@ class TVMosaicRecordingsCard extends HTMLElement {
     this.busy = false; this.loaded = false; this.message = ''; this.error = false;
   }
   setConfig(config) {
-    if (!['planned','archive'].includes(config.mode)) throw new Error('mode: planned oder archive erforderlich');
+    if (!['planned','archive','both'].includes(config.mode)) throw new Error('mode: planned, archive oder both erforderlich');
     this.config = config; this.entryId = config.entry_id; this.rows = [];
     this.selected.clear(); this.page = 0; this.loaded = false;
     this.direction = config.mode === 'archive' ? -1 : 1;
+    this.subcards = [];
+    if (config.mode === 'both') {
+      const gap = config.gap ?? 2;
+      if (typeof gap !== 'number' || !Number.isFinite(gap) || gap < 0 || gap > 64) {
+        throw new Error('gap muss zwischen 0 und 64 Pixeln liegen');
+      }
+      const container = document.createElement('div');
+      container.style.display = 'grid';
+      container.style.gridTemplateColumns = 'minmax(0, 1fr)';
+      container.style.gap = gap + 'px';
+      for (const mode of ['planned', 'archive']) {
+        const card = document.createElement('tvmosaic-recordings-card');
+        card.style.minWidth = '0';
+        card.setConfig({mode, ...(config.entry_id ? {entry_id:config.entry_id} : {})});
+        this.subcards.push(card);
+        if (this._hass) card.hass = this._hass;
+        container.append(card);
+      }
+      this.shadowRoot.replaceChildren(container);
+      return;
+    }
     this.render(); this.init();
   }
-  set hass(hass) { this._hass = hass; this.init(); }
+  set hass(hass) {
+    this._hass = hass;
+    if (this.config?.mode === 'both') {
+      for (const card of this.subcards || []) card.hass = hass;
+    } else {
+      this.init();
+    }
+  }
   connectedCallback() { this.init(); }
   init() {
+    if (this.config?.mode === 'both') return;
     if (this.isConnected && this.config && this._hass && !this.loaded && !this.busy) {
       this.loaded = true; this.load();
     }
   }
-  getCardSize() { return 7; }
-  static getStubConfig() { return {mode:'planned'}; }
+  getCardSize() { return this.config?.mode === 'both' ? 14 : 7; }
+  static getStubConfig() { return {mode:'both',gap:2}; }
   async call(action, operation, extra = {}) {
     const reply = await this._hass.callWS({
       type:'tvmosaic_monitor/manage', action, operation,
@@ -74,7 +103,6 @@ class TVMosaicRecordingsCard extends HTMLElement {
       ...(!this.archive ? [['end','Sendungsende',v=>this.date(v,true)]] : []),
       ['duration_seconds','Länge (min)',minutes],
       ...(!this.archive ? [['pre_roll_seconds','Vorlauf (min)',minutes],['post_roll_seconds','Nachlauf (min)',minutes]] : []),
-      ['broadcast_type','Ausstrahlung',v=>({repeat:'Wiederholung',premiere:'Premiere'}[v] || '–')],
       ['genre','Genre'],
       ...(this.archive ? [
         ['size','GiB',v=>v==null?'–':(v/1073741824).toLocaleString('de-DE',{maximumFractionDigits:2})],

@@ -57,18 +57,15 @@ A sortable Home Assistant flex-table-card example is in `examples/recordings-das
 
 After updating the integration and restarting Home Assistant, register this dashboard resource once under **Settings → Dashboards → Resources → Add resource** (advanced mode may be necessary):
 
-- URL: `/tvmosaic_monitor/recordings-card.js?v=0.4.0`
+- URL: `/tvmosaic_monitor/recordings-card.js?v=0.4.1`
 - Type: JavaScript module
 
 Add a manual dashboard card using [examples/management-dashboard.yaml](examples/management-dashboard.yaml):
 
 ```yaml
-type: vertical-stack
-cards:
-  - type: custom:tvmosaic-recordings-card
-    mode: planned
-  - type: custom:tvmosaic-recordings-card
-    mode: archive
+type: custom:tvmosaic-recordings-card
+mode: both
+gap: 2
 ```
 
 The planned list shows the next 28 days; the archive uses the date-sorted recorded-TV container and retrieves pages on demand. Both have search, sortable columns, paging and explicit refresh. An optional `entry_id` per card selects the Home Assistant config entry if multiple TV Mosaic servers are configured. The existing flex-table-card remains supported for read-only observation.
@@ -78,3 +75,7 @@ The first confirmation displays exact titles and dates; the second requires a ty
 The production-year parser prefers a specific EPG country/year metadata line (e.g. "Dramedy, USA 2014") over the structured year if both disagree; arbitrary dates in plot text are ignored. Season and episode use explicit structured fields or explicit paired tags in the description, never guessed. No external metadata service is queried. Missing values remain blank.
 
 These management functions have synthetic parser, paging and confirmation tests; real-world server behavior and actual Home Assistant UI operation require validation on TV Mosaic CE 8.0.0.
+
+## Version 0.4.1: compact recording tables
+
+Use `mode: both` to show the planned and archive tables in a single card container without Card Mod. The optional numeric `gap` is the spacing in pixels (default 2). The individual modes `planned` and `archive` remain supported. The broadcast-type column (Ausstrahlung) is no longer displayed; its API metadata remains intact. Update the dashboard JavaScript resource query to `?v=0.4.1` after updating and restarting Home Assistant.

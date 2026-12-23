@@ -127,6 +127,22 @@ class ManagementTest(unittest.TestCase):
         for ids in ([],["a","a"],["absent"]):
             with self.assertRaises(api.APIError): cf.verify_rows(rows,ids,"delete")
 
+    def test_running_recording_list_and_stop_validation(self):
+        class Fake:
+            async def list_archive(self):
+                return (
+                    api.parse_archived_recording(item(oid="live",state=0)),
+                    api.parse_archived_recording(item(oid="complete",state=3)),
+                    api.parse_archived_recording(item(oid="unknown",state=9)),
+                )
+        client=Fake()
+        running=asyncio.run(cf.fresh_rows(client,"stop"))
+        self.assertEqual(list(running),["live"])
+        self.assertEqual(cf.verify_rows(running,["live"],"stop")[0].state,0)
+        with self.assertRaises(api.APIError):
+            cf.verify_rows(running,["complete"],"stop")
+        self.assertEqual(len(asyncio.run(cf.fresh_rows(client,"delete"))),3)
+
     def test_exact_mutation_requests(self):
         class Reply:
             status = 200

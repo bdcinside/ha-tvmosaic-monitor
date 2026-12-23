@@ -57,7 +57,7 @@ A sortable Home Assistant flex-table-card example is in `examples/recordings-das
 
 After updating the integration and restarting Home Assistant, register this dashboard resource once under **Settings → Dashboards → Resources → Add resource** (advanced mode may be necessary):
 
-- URL: `/tvmosaic_monitor/recordings-card.js?v=0.4.7`
+- URL: `/tvmosaic_monitor/recordings-card.js?v=0.4.8`
 - Type: JavaScript module
 
 Add a manual dashboard card using [examples/management-dashboard.yaml](examples/management-dashboard.yaml):
@@ -125,4 +125,29 @@ The independent `gap` setting applies only to the spacing between tables in `mod
 
 Table row action buttons use a compact 20 px height, reduced horizontal padding, and no vertical button padding. Table checkboxes have a 13 px size without extra padding. This allows `cellspacing: 0` or `cellspacing: 2` to visibly reduce row height. Toolbar and confirmation-dialog buttons retain their larger size.
 
-The frontend version appears alongside the table pagination so you can verify the loaded JavaScript. Keep **only one** dashboard resource pointing at `/tvmosaic_monitor/recordings-card.js?v=0.4.7`; remove duplicate resources with older version queries and reload the browser frontend after updating the integration. If several versions are loaded, the first registered custom card can prevent the newer card code from being registered.
+The frontend version appears alongside the table pagination so you can verify the loaded JavaScript. Keep **only one** dashboard resource pointing at `/tvmosaic_monitor/recordings-card.js?v=0.4.8`; remove duplicate resources with older version queries and reload the browser frontend after updating the integration. If several versions are loaded, the first registered custom card can prevent the newer card code from being registered.
+
+ 
+## Version 0.4.8: running recordings and cache-safe card name
+
+The new card name `custom:tvmosaic-recordings-card-v2` avoids a stale legacy custom-element registration masking updated JavaScript. Remove older duplicate dashboard resources and update the remaining resource to `/tvmosaic_monitor/recordings-card.js?v=0.4.8`. Use the new type in every management card. Native text search fields contain keyboard events and retain focus while filtering.
+
+A new `active` mode shows actual recorded-TV objects reported as running (state 0). It refreshes every 30 seconds while connected and the page is visible, and uses the existing two-stage stop confirmation; stopping never issues a recording-delete or series-removal command. The `all` mode combines active, planned and archived cards. Individual cards remain supported for dashboards where the combined card is unsuitable:
+
+```yaml
+type: vertical-stack
+cards:
+  - type: custom:tvmosaic-recordings-card-v2
+    mode: active
+    cellspacing: 2
+  - type: custom:tvmosaic-recordings-card-v2
+    mode: planned
+    cellspacing: 2
+  - type: custom:tvmosaic-recordings-card-v2
+    mode: archive
+    cellspacing: 2
+grid_options:
+  columns: full
+```
+
+The previous custom-card name remains a compatibility alias on freshly loaded dashboards. Archive objects with no reported running state are not guessed to be active.

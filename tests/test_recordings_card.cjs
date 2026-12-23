@@ -18,6 +18,9 @@ class Element {
   remove(){if(this.parent)this.parent.children=this.parent.children.filter(x=>x!==this);}
 }
 const registry=new Map();
+// An old dashboard script may already have registered the legacy card.
+class OldRecordingCard extends Element {}
+registry.set('tvmosaic-recordings-card',OldRecordingCard);
 const context={
   HTMLElement:Element,
   customElements:{get:name=>registry.get(name), define:(name,cls)=>registry.set(name,cls)},
@@ -25,7 +28,9 @@ const context={
   document:{createElement:name=>registry.has(name)?new (registry.get(name))():new Element(name)}
 };
 vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../custom_components/tvmosaic_monitor/recordings-card.js'),'utf8'),context);
-const Card=registry.get('tvmosaic-recordings-card');
+const Card=registry.get('tvmosaic-recordings-card-v2');
+assert.notEqual(Card,OldRecordingCard);
+assert.equal(registry.get('tvmosaic-recordings-card'),OldRecordingCard);
 // Stub full table rendering; test container configuration and actual column definitions.
 const realRender=Card.prototype.render;
 Card.prototype.render=function(){};
@@ -50,6 +55,10 @@ for (const child of container.children) {
   assert.equal(child.columns().some(column=>column[0]==='title'),true);
 }
 assert.equal(parent.getCardSize(),14);
+parent.setConfig({mode:'all',gap:2,cellspacing:2});
+assert.equal(parent.shadowRoot.children[0].children.length,3);
+assert.equal(parent.shadowRoot.children[0].children[0].config.mode,'active');
+assert.equal(parent.getCardSize(),17);
 assert.throws(()=>parent.setConfig({mode:'both',gap:'2px'}));
 parent.setConfig({mode:'both'});
 assert.equal(parent.shadowRoot.children[0].style.gap,'2px');
@@ -62,13 +71,13 @@ assert.ok(card.shadowRoot.find(el=>el.tag==='style').textContent.includes('th,td
 const css=card.shadowRoot.find(el=>el.tag==='style').textContent;
 assert.ok(css.includes('height:20px;min-height:0;max-height:20px;padding:0 6px'));
 assert.ok(css.includes('width:13px;height:13px;min-width:0;min-height:0;padding:0'));
-assert.ok(card.shadowRoot.find(el=>el.textContent==='Karte v0.4.7'));
+assert.ok(card.shadowRoot.find(el=>el.textContent==='Karte v0.4.8'));
 card.rows=[
   {id:'a',title:'Serie',channel:'TV',start:Math.floor(Date.now()/1000)+600,can_cancel:true},
   {id:'b',title:'Film',channel:'TV',start:Math.floor(Date.now()/1000)+1200,can_cancel:true}
 ];
 card.render();
-const search=card.shadowRoot.find(el=>el.tag==='input'&&el.type==='search');
+const search=card.shadowRoot.find(el=>el.attributes.role==='searchbox');
 function checkKeyboardIsolation(field){
   for(const type of ['keydown','keypress','keyup']){
     let stopped=false;
@@ -76,15 +85,17 @@ function checkKeyboardIsolation(field){
     assert.equal(stopped,true,type+' must be contained');
   }
 }
+assert.equal(search.type,'text');
 checkKeyboardIsolation(search);
+let rootStopped=false;card.shadowRoot.dispatch('keydown',{composedPath:()=>[{tagName:'INPUT',type:'text'}],stopPropagation:()=>{rootStopped=true}});assert.equal(rootStopped,true);
 search.value='serie';
 search.dispatch('input');
-assert.equal(card.shadowRoot.find(el=>el.tag==='input'&&el.type==='search'),search,'Search input must not be replaced while typing');
+assert.equal(card.shadowRoot.find(el=>el.attributes.role==='searchbox'),search,'Search input must not be replaced while typing');
 assert.equal(card.query,'serie');
 assert.equal(card.shadowRoot.find(el=>el.tag==='tbody').children.length,1);
 search.value='xserie';
 search.dispatch('input');
-assert.equal(card.shadowRoot.find(el=>el.tag==='input'&&el.type==='search'),search);
+assert.equal(card.shadowRoot.find(el=>el.attributes.role==='searchbox'),search);
 assert.equal(card.shadowRoot.find(el=>el.tag==='tbody').children.length,0);
 card.listError=true; card.message='Archiv nicht verfügbar'; card.render();
 assert.equal(card.shadowRoot.find(el=>el.tag==='tbody'),undefined,'Failed list must not look like a successful empty archive');
@@ -133,5 +144,19 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   card.ask=async(title,rows,label,slot=null)=>slot===null?1:null;
   await card.perform('cancel',['a','b']);
   assert.deepEqual(calls.map(c=>c.action),['prepare','confirm']);
-  console.log('Recording card: multi-selection, keyboard isolation, moved confirmation, safe cancellation, and stable search verified.');
+  const active=new Card();
+  active.setConfig({mode:'active',cellspacing:2});
+  const activeCalls=[];
+  active.call=async(action,operation)=>{activeCalls.push({action,operation});return {rows:[{id:'running',title:'Live',channel:'TV',start:1735689600,state:0},{id:'completed',title:'Done',channel:'TV',start:1735689600,state:3}]}};
+  await active.load();
+  assert.equal(activeCalls[0].operation,'stop');
+  assert.equal(active.rows.length,1);
+  assert.equal(active.rows[0].id,'running');
+  assert.equal(active.shadowRoot.find(el=>el.attributes.role==='searchbox'),undefined);
+  assert.equal(active.shadowRoot.find(el=>el.tag==='input'&&el.type==='checkbox'),undefined);
+  assert.equal(active.shadowRoot.find(el=>el.tag==='button'&&el.textContent==='Abbrechen').disabled,false);
+  let stopped;active.perform=(operation,ids)=>{stopped={operation,ids}};
+  active.shadowRoot.find(el=>el.tag==='button'&&el.textContent==='Abbrechen').dispatch('click');
+  assert.equal(stopped.operation,'stop');assert.equal(stopped.ids[0],'running');
+  console.log('Recording card: version alias, active mode, multi-selection, keyboard isolation, moved confirmation, safe cancellation, and stable search verified.');
 })().catch(err=>{console.error(err);process.exitCode=1});

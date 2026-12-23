@@ -72,6 +72,8 @@ def allowed(row, operation):
 
 async def fresh_rows(client, operation):
     rows = await (client.list_management_timers() if operation == "cancel" else client.list_archive())
+    if operation == "stop":
+        rows = [row for row in rows if row.state == 0]
     return {row.id: row for row in rows}
 
 

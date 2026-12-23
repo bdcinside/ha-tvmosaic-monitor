@@ -1,4 +1,4 @@
-type: custom:tvmosaic-recordings-card
-mode: both
+type: custom:tvmosaic-recordings-card-v2
+mode: all
 gap: 2
 cellspacing: 2

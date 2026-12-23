@@ -78,6 +78,80 @@ class ParserTest(unittest.TestCase):
         self.assertIsNone(s.avail_space)
 
 
+
+class SeriesScheduleTest(unittest.TestCase):
+    NOW = 1700000000
+
+    def fixtures(self):
+        schedules = api.parse_xml("""<schedules>
+          <schedule><schedule_id>epg1</schedule_id><active>true</active><priority>1</priority>
+            <margine_before>-1</margine_before><margine_after>300</margine_after>
+            <by_epg><channel_id>c1</channel_id><repeat/><new_only/><day_mask>62</day_mask>
+              <start_after>72000</start_after><start_before>-1</start_before><recordings_to_keep>0</recordings_to_keep>
+              <program><name>Testserie</name></program></by_epg></schedule>
+          <schedule><schedule_id>epg2</schedule_id><active>false</active>
+            <by_epg><channel_id>c1</channel_id><repeat>true</repeat><new_only>false</new_only>
+              <day_mask>0</day_mask><start_after>-1</start_after><start_before>-1</start_before><recordings_to_keep>3</recordings_to_keep>
+              <program><name>Testserie</name></program></by_epg></schedule>
+          <schedule><schedule_id>manual</schedule_id><active/>
+            <manual><channel_id>c2</channel_id><title>Nachrichten</title><day_mask>255</day_mask>
+            <start_time>1700007200</start_time><duration>1800</duration><recordings_to_keep>1</recordings_to_keep></manual></schedule>
+          <schedule><schedule_id>pattern</schedule_id><active/>
+            <by_pattern><channel_id>c2</channel_id><key_phrase>Doku</key_phrase><genre_mask>16</genre_mask>
+            <day_mask>0</day_mask><recordings_to_keep>0</recordings_to_keep></by_pattern></schedule>
+          <schedule><schedule_id>single</schedule_id><by_epg><repeat>false</repeat><program><name>Einzeltermin</name></program></by_epg></schedule>
+          <schedule><schedule_id>once</schedule_id><manual><day_mask>0</day_mask><title>Einzeltermin</title></manual></schedule>
+        </schedules>""")
+        channels=api.parse_xml("<channels><channel><channel_id>c1</channel_id><channel_name>sixx</channel_name></channel><channel><channel_dvblink_id>c2</channel_dvblink_id><channel_name>Das Erste</channel_name></channel></channels>")
+        settings=api.parse_xml("<recording_settings><before_margin>120</before_margin><after_margin>60</after_margin></recording_settings>")
+        def item(rid,sid,start,conflict=False):
+            return f"<recording><recording_id>{rid}</recording_id><schedule_id>{sid}</schedule_id><channel_id>c1</channel_id><program><name>Testserie</name><start_time>{start}</start_time><duration>60</duration><subname>Folgenname</subname>{'<is_record_conflict/>' if conflict else ''}</program></recording>"
+        n=self.NOW
+        timers=api.parse_xml("<recordings>"+item("future2","epg1",n+7200,True)+item("future1","epg1",n+3600)+item("future1","epg1",n+3600)+item("past","epg1",n-1)+item("outside","epg1",n+28*86400)+item("once","single",n+100)+"</recordings>")
+        return schedules,timers,channels,settings
+
+    def test_recurring_rules_only_and_exact_id_join(self):
+        args=self.fixtures()
+        rules={r["id"]:r for r in api.parse_series_schedules(*args,self.NOW)}
+        self.assertEqual(set(rules),{"epg1","epg2","manual","pattern"})
+        epg=rules["epg1"]
+        self.assertEqual((epg["title"],epg["channel"],epg["rule_type"],epg["active"],epg["new_only"]),("Testserie","sixx","epg",True,True))
+        self.assertEqual((epg["day_mask"],epg["start_after"],epg["recordings_to_keep"],epg["priority"]),(62,72000,0,1))
+        self.assertEqual((epg["pre_roll_seconds"],epg["pre_roll_source"],epg["post_roll_seconds"],epg["post_roll_source"]),(120,"default",300,"schedule"))
+        self.assertEqual((epg["upcoming_count"],epg["next_start"],epg["conflict_count"]),(2,self.NOW+3600,1))
+        self.assertEqual([x["episode_title"] for x in epg["upcoming"]],["Folgenname","Folgenname"])
+        self.assertEqual((rules["epg2"]["active"],rules["epg2"]["upcoming_count"],rules["epg2"]["next_start"]),(False,0,None))
+        self.assertEqual((rules["manual"]["channel"],rules["manual"]["manual_duration"],rules["manual"]["new_only"]),("Das Erste",1800,None))
+        self.assertEqual((rules["pattern"]["title"],rules["pattern"]["genre_mask"],rules["pattern"]["new_only"]),("Doku",16,None))
+
+    def test_missing_timer_data_is_not_zero(self):
+        schedules,timers,channels,settings=self.fixtures()
+        rules=api.parse_series_schedules(schedules,None,channels,settings,self.NOW)
+        self.assertTrue(all(r["upcoming_count"] is None and r["next_start"] is None for r in rules))
+        broken=api.ET.SubElement(timers,"recording")
+        api.ET.SubElement(broken,"schedule_id").text="epg1"
+        rules={r["id"]:r for r in api.parse_series_schedules(schedules,timers,channels,settings,self.NOW)}
+        self.assertIsNone(rules["epg1"]["upcoming_count"])
+        self.assertEqual(rules["epg2"]["upcoming_count"],0)
+
+    def test_client_read_only_series_requests(self):
+        schedules,timers,channels,settings=self.fixtures()
+        class Fake(api.TVMosaicClient):
+            calls=[]
+            async def request(self,command,**fields):
+                self.calls.append(command)
+                if command=="get_recordings":
+                    raise api.APIError("offline")
+                return {"get_schedules":schedules,"get_channels":channels,"get_recording_settings":settings}[command]
+        client=Fake(None,"localhost")
+        rules,available=asyncio.run(client.list_series_schedules())
+        self.assertFalse(available)
+        self.assertEqual(len(rules),4)
+        self.assertEqual(set(client.calls),{"get_schedules","get_recordings","get_channels","get_recording_settings"})
+        self.assertTrue(all(r["upcoming_count"] is None for r in rules))
+        with self.assertRaises(api.APIError):
+            asyncio.run(api.TVMosaicClient(None,"localhost").request("remove_schedule"))
+
 class RecordingTest(unittest.TestCase):
     NOW = 1700000000
 

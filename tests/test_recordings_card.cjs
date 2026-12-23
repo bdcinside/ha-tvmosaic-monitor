@@ -75,7 +75,7 @@ const css=card.shadowRoot.find(el=>el.tag==='style').textContent;
 assert.ok(css.includes('height:auto;min-height:0;padding:0;border:0'));
 assert.ok(css.includes('td button.row-action{color:var(--error-color,#b3261e);font-weight:700}'));
 assert.ok(css.includes('width:13px;height:13px;min-width:0;min-height:0;padding:0'));
-assert.ok(card.shadowRoot.find(el=>el.textContent==='Karte v0.5.4'));
+assert.ok(card.shadowRoot.find(el=>el.textContent==='Karte v0.5.5'));
 card.rows=[
   {id:'a',title:'Serie',channel:'TV',start:Math.floor(Date.now()/1000)+600,can_cancel:true},
   {id:'b',title:'Film',channel:'TV',start:Math.floor(Date.now()/1000)+1200,can_cancel:true}
@@ -386,5 +386,44 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   unified.serverInfo={...unified.serverInfo,free_gib:null};unified.render();
   assert.equal(unified.shadowRoot.find(el=>el.className==='storage-fill'),undefined,'Unknown storage values do not generate a misleading gauge');
   assert.ok(unified.shadowRoot.find(el=>el.tag==='style').textContent.includes('.info-dialog{width:75vw;max-width:75vw'));
+  // The recurring schedule card is strictly read-only, with independent search and sort.
+  const series=new Card();
+  series.setConfig({mode:'series',cellspacing:2,entry_id:'series-server'});
+  const seriesCalls=[];
+  series._hass={callWS:async msg=>{
+    seriesCalls.push(msg);
+    return {entry_id:'series-server',timers_available:true,rows:[
+      {id:'epg1',title:'Grey’s Anatomy',rule_type:'epg',channel:'sixx',active:true,new_only:true,day_mask:62,start_after:-1,start_before:-1,recordings_to_keep:0,priority:1,pre_roll_seconds:120,pre_roll_source:'default',post_roll_seconds:300,post_roll_source:'schedule',next_start:now+1200,upcoming_count:1,conflict_count:1,upcoming:[{start:now+1200,title:'Grey’s Anatomy',channel:'sixx',episode_title:'Die Folge',conflict:true}]},
+      {id:'pattern',title:'Doku',rule_type:'pattern',channel:'Das Erste',active:false,day_mask:0,genre_mask:16,upcoming_count:0,upcoming:[]},
+      {id:'time',title:'Zeitserie',rule_type:'manual',channel:'ZDF',active:true,day_mask:255,manual_start:now,manual_duration:1800,upcoming_count:null}
+    ]};
+  }};
+  await series.load();
+  assert.equal(seriesCalls.length,1);
+  assert.equal(seriesCalls[0].type,'tvmosaic_monitor/series');
+  assert.equal(seriesCalls[0].entry_id,'series-server');
+  assert.equal(series.shadowRoot.find(el=>el.tag==='input'&&el.type==='checkbox'),undefined);
+  assert.equal(series.shadowRoot.find(el=>el.textContent==='Löschen'),undefined);
+  assert.equal(series.shadowRoot.find(el=>el.textContent==='Abbrechen'),undefined);
+  assert.equal(series.shadowRoot.find(el=>el.textContent==='Stoppen'),undefined);
+  assert.equal(series.shadowRoot.find(el=>el.textContent==='▶ Play'),undefined);
+  assert.ok(series.shadowRoot.find(el=>el.textContent==='3 von 3 Serienregeln · 2 aktiv'));
+  assert.ok(series.shadowRoot.find(el=>el.textContent==='Mo, Di, Mi, Do, Fr'));
+  assert.ok(series.shadowRoot.find(el=>el.textContent==='2 min (Std.)'));
+  assert.ok(series.shadowRoot.find(el=>el.textContent==='5 min'));
+  const seriesSearch=series.shadowRoot.find(el=>el.attributes.role==='searchbox');
+  checkKeyboardIsolation(seriesSearch);
+  seriesSearch.value='grey';seriesSearch.dispatch('input');
+  assert.equal(series.shadowRoot.find(el=>el.tag==='tbody').children.length,1);
+  series.shadowRoot.find(el=>el.textContent==='ⓘ Info').dispatch('click');
+  const seriesInfo=series.shadowRoot.find(el=>el.className==='info-dialog');
+  assert.ok(seriesInfo.find(el=>el.textContent?.includes('Die Folge · Konflikt')));
+  assert.ok(seriesInfo.find(el=>el.textContent==='Aufnahmetermine – nächste 4 Wochen'));
+  seriesInfo.find(el=>el.attributes['aria-label']==='Info schließen').dispatch('click');
+  seriesSearch.value='';seriesSearch.dispatch('input');
+  await series.sortBy('upcoming_count');
+  assert.equal(series.filtered()[0].id,'pattern');
+  assert.equal(series.filtered().at(-1).id,'time','Unavailable counts sort last');
+  assert.equal(seriesCalls.length,1,'Searching, sorting and info are local operations');
   console.log('Unified Live TV, persisted category visibility, collision-safe playback, live failure isolation, and recording card: version alias, active mode, multi-selection, keyboard isolation, moved confirmation, safe cancellation, stable search, unified rows, collision-safe selection, programme info, category filters, hidden-selection safety refresh persistence, live listing, explicit playback, session release server header, storage warning thresholds top-right info closure and simplified playback defaults verified.');
 })().catch(err=>{console.error(err);process.exitCode=1});

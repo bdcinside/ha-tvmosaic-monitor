@@ -583,6 +583,104 @@ def upcoming_recordings(recordings: tuple[Recording, ...] | None, now: float) ->
     return tuple(r for r in recordings if now <= r.start < now + RECORDINGS_HORIZON_SECONDS)
 
 
+def parse_series_schedules(
+    schedules: ET.Element,
+    recordings: ET.Element | None,
+    channels: ET.Element | None,
+    settings: ET.Element | None,
+    now: float,
+) -> list[dict]:
+    """List actual recurring schedules, correlated by server schedule ID only."""
+    names = {}
+    if channels is not None:
+        for channel in channels.findall("channel"):
+            name = channel.findtext("channel_name")
+            if name:
+                for key in ("channel_id", "channel_dvblink_id"):
+                    if cid := channel.findtext(key):
+                        names[cid] = name
+    # get_recordings contains actual scheduled tasks, not predictions. Keep
+    # separate counts for each rule even when titles or channels coincide.
+    tasks: dict[str, dict[str, dict]] = {}
+    incomplete: set[str] = set()
+    if recordings is not None:
+        for timer in recordings.findall("recording"):
+            sid = timer.findtext("schedule_id")
+            if not sid:
+                continue
+            program = timer.find("program")
+            start = positive(program.findtext("start_time")) if program is not None else None
+            rid = timer.findtext("recording_id")
+            if start is None or not rid:
+                incomplete.add(sid)
+                continue
+            if not now <= start < now + RECORDINGS_HORIZON_SECONDS:
+                continue
+            cid = timer.findtext("channel_id")
+            title = program.findtext("name")
+            episode, _ = extract_episode_title(program, title)
+            tasks.setdefault(sid, {})[rid] = {
+                "start": start, "title": title,
+                "channel": names.get(cid, cid),
+                "episode_title": episode,
+                "conflict": flag(program, "is_record_conflict") is True,
+            }
+    result = []
+    seen = set()
+    for schedule in schedules.findall("schedule"):
+        sid = schedule.findtext("schedule_id")
+        if not sid or sid in seen:
+            continue
+        epg, manual, pattern = (schedule.find(k) for k in ("by_epg", "manual", "by_pattern"))
+        # The three rule variants are mutually exclusive in the documented API.
+        if sum(x is not None for x in (epg, manual, pattern)) != 1:
+            continue
+        if epg is not None and flag(epg, "repeat") is True:
+            kind, rule = "epg", epg
+            title = rule.findtext("program/name") or schedule.findtext("program/name")
+        elif manual is not None and (nonnegative(manual.findtext("day_mask")) or 0) > 0:
+            kind, rule = "manual", manual
+            title = rule.findtext("title")
+        elif pattern is not None:
+            kind, rule = "pattern", pattern
+            title = rule.findtext("key_phrase")
+        else:
+            continue  # Exclude one-off EPG and manual schedules.
+        seen.add(sid)
+        upcoming = sorted(tasks.get(sid, {}).values(), key=lambda t: t["start"])
+        complete = recordings is not None and sid not in incomplete
+        cid = rule.findtext("channel_id")
+        before, before_source = margin_for(schedule, "before", settings, True)
+        after, after_source = margin_for(schedule, "after", settings, True)
+        active = flag(schedule, "active")
+        keep = nonnegative(rule.findtext("recordings_to_keep"))
+        result.append({
+            "id": sid,
+            "title": title or (upcoming[0]["title"] if kind == "epg" and upcoming else None),
+            "rule_type": kind,
+            "channel": names.get(cid, cid),
+            "active": active,
+            # Optional bool defaults to false in TV Mosaic's API.
+            "new_only": flag(rule, "new_only") is True if kind == "epg" else None,
+            "day_mask": nonnegative(rule.findtext("day_mask")),
+            "start_after": number(rule.findtext("start_after")) if kind != "manual" else None,
+            "start_before": number(rule.findtext("start_before")) if kind != "manual" else None,
+            "manual_start": positive(rule.findtext("start_time")) if kind == "manual" else None,
+            "manual_duration": nonnegative(rule.findtext("duration")) if kind == "manual" else None,
+            "genre_mask": nonnegative(rule.findtext("genre_mask")) if kind == "pattern" else None,
+            "recordings_to_keep": keep,
+            "priority": number(schedule.findtext("priority")),
+            "pre_roll_seconds": before, "pre_roll_source": before_source,
+            "post_roll_seconds": after, "post_roll_source": after_source,
+            "next_start": upcoming[0]["start"] if complete and upcoming else None,
+            "upcoming_count": len(upcoming) if complete else None,
+            "conflict_count": sum(t["conflict"] for t in upcoming) if complete else None,
+            # Limit popup payload; counts remain exact for the returned tasks.
+            "upcoming": upcoming[:50] if complete else [],
+        })
+    return sorted(result, key=lambda rule: ((rule["title"] or "").casefold(), rule["id"]))
+
+
 
 @dataclass(frozen=True)
 class ArchivedRecording:
@@ -740,6 +838,15 @@ class TVMosaicClient:
             self._optional_request("get_recording_settings"),
         )
         return upcoming_recordings(parse_recordings(timers, schedules, channels, settings), time.time()) or ()
+
+    async def list_series_schedules(self):
+        schedules, timers, channels, settings = await asyncio.gather(
+            self.request("get_schedules"),
+            self._optional_request("get_recordings"),
+            self._optional_request("get_channels"),
+            self._optional_request("get_recording_settings"),
+        )
+        return parse_series_schedules(schedules, timers, channels, settings, time.time()), timers is not None
 
     async def _archive_object_id(self) -> str:
         """Discover the actual recorder prefix, as the TV Mosaic PVR client does."""

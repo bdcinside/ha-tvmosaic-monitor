@@ -165,6 +165,29 @@ async def websocket_playback(hass, connection, msg):
         connection.send_error(msg["id"], "tvmosaic_error", str(exc))
 
 
+@websocket_api.websocket_command({
+    vol.Required("type"): f"{DOMAIN}/series",
+    vol.Optional("entry_id"): str,
+})
+@websocket_api.async_response
+async def websocket_series(hass, connection, msg):
+    """Read-only list of recurring recording rules. No schedule mutations."""
+    if not connection.user.is_admin:
+        connection.send_error(msg["id"], "unauthorized", "Administrator access required")
+        return
+    try:
+        entry = resolve_entry(hass, msg.get("entry_id"))
+        coordinator = entry.runtime_data
+        rows, timers_available = await coordinator.client.list_series_schedules()
+        connection.send_result(msg["id"], {
+            "entry_id": entry.entry_id, "rows": rows,
+            "timers_available": timers_available,
+            "server": server_header(coordinator),
+        })
+    except APIError as exc:
+        connection.send_error(msg["id"], "tvmosaic_error", str(exc))
+
+
 class PlaybackView(HomeAssistantView):
     url = PREFIX + "/{token}/{key}"
     name = "api:tvmosaic_monitor:playback"
@@ -189,6 +212,7 @@ async def async_setup_management(hass):
     ])
     websocket_api.async_register_command(hass, websocket_manage)
     websocket_api.async_register_command(hass, websocket_playback)
+    websocket_api.async_register_command(hass, websocket_series)
     store = hass.data[DOMAIN]["playback"] = PlaybackStore()
     hass.http.register_view(PlaybackView(store))
     async def reap(_now):

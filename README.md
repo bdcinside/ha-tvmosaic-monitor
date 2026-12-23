@@ -57,7 +57,7 @@ A sortable Home Assistant flex-table-card example is in `examples/recordings-das
 
 After updating the integration and restarting Home Assistant, register this dashboard resource once under **Settings → Dashboards → Resources → Add resource** (advanced mode may be necessary):
 
-- URL: `/tvmosaic_monitor/recordings-card.js?v=0.5.4`
+- URL: `/tvmosaic_monitor/recordings-card.js?v=0.5.5`
 - Type: JavaScript module
 
 Add a manual dashboard card using [examples/management-dashboard.yaml](examples/management-dashboard.yaml):
@@ -228,3 +228,27 @@ Two prominent launch buttons replace the ambiguous single Play button: **Nativ /
 Use just one card, `mode: unified`, instead of stacking it with a separate Live TV card. Four independent category filters show running recordings (green), planned recordings (blue), stored recordings (normal text colour) and Live TV (orange). With no saved preference, only running and planned recordings are visible. Category visibility is remembered in the local browser storage per configured server entry; storage unavailability falls back to the defaults. This is a per-browser/device preference, not synced between devices. Destructive checkbox selections are never persisted.
 
 Live TV is queried only while its category is enabled. Current programme, EPG progress, following programme and its start time are shown in the shared sortable/searchable table. Live rows never have destructive actions or selection checkboxes and are kept distinct even if a channel and recording have identical IDs. Live playback continues to use the existing playback API, not the recording playback or resume APIs. If Live TV loading fails, the recording list stays available and the error is displayed separately. Standalone legacy card modes, including `mode: live`, remain supported. Update the frontend module resource to `/tvmosaic_monitor/recordings-card.js?v=0.5.4`, and remove the separate Live TV dashboard card if present.
+
+
+## Version 0.5.5: recurring recording rules (Serienaufnahmen)
+
+An additional read-only card lists recurring recording rules, independently of the unified recording/Live TV table. It queries `get_schedules` and includes EPG series (`by_epg/repeat`), recurring manual timers (non-zero `day_mask`) and search-pattern rules (`by_pattern`); one-off rules are excluded. Channel names, active state, new-only setting, day/time restrictions, effective pre/post margins (including defaults), retention count, priority and rule type are displayed when the server supplies the relevant data. No guessed season assignments or title-based timer matching is used.
+
+The next appointment and count in the next 28 days are calculated by joining actual `get_recordings` tasks on the exact `schedule_id`, not by extrapolating future broadcasts. Rules with zero currently reported appointments remain visible. Missing or incomplete timer data is unknown, not zero. The Info popup lists up to the first 50 scheduled tasks per rule, including reported conflicts and episode titles; the count covers all qualifying tasks the server returned. Non-recurring recordings, archived episodes and the rule itself are distinct objects.
+
+Use the following two cards in one vertical stack, or add only the second card below your existing unified card:
+
+```yaml
+type: vertical-stack
+cards:
+  - type: custom:tvmosaic-recordings-card-v2
+    mode: unified
+    cellspacing: 2
+  - type: custom:tvmosaic-recordings-card-v2
+    mode: series
+    cellspacing: 2
+grid_options:
+  columns: full
+```
+
+The series card supports search, sorting, paging, manual refresh and a five-minute automatic refresh while visible and idle. The administrator-only `tvmosaic_monitor/series` websocket is read-only. Adding, editing, disabling, deleting and otherwise changing a schedule are deliberately not implemented. Existing recording-management and playback behavior is unchanged. Set the dashboard JavaScript resource to `/tvmosaic_monitor/recordings-card.js?v=0.5.5` after updating and restarting the integration. Real TV Mosaic CE 8.0.0 response details still require user validation.

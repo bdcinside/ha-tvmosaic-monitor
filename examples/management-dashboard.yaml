@@ -1,5 +1,10 @@
-type: custom:tvmosaic-recordings-card-v2
-mode: unified
-cellspacing: 2
+type: vertical-stack
+cards:
+  - type: custom:tvmosaic-recordings-card-v2
+    mode: unified
+    cellspacing: 2
+  - type: custom:tvmosaic-recordings-card-v2
+    mode: series
+    cellspacing: 2
 grid_options:
   columns: full

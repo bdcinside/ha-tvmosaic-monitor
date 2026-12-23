@@ -1,12 +1,12 @@
 # TV Mosaic Monitor
 
-TVMosaic server monitoring integration for Home Assistant. Experimental, read-only custom integration for TV Mosaic CE. No configuration changes, tuner activation, channel playback, or recording actions are sent to the server.
+TVMosaic server monitoring integration for Home Assistant. Custom integration for TV Mosaic CE. Monitoring is read-only except the explicitly pressed EPG refresh button. No tuner activation, channel playback, recording actions or configuration changes are sent to the server.
 
-## Install via HACS
+## Install via Home Assistant Marketplace
 
-1. Open HACS, then the menu **Custom repositories**.
+1. Open Settings > Marketplace > Add from link.
 2. Add `https://github.com/bdcinside/ha-tvmosaic-monitor` as type **Integration**.
-3. Download **TV Mosaic Monitor**, then restart Home Assistant.
+3. Install or update **TV Mosaic Monitor**, then restart Home Assistant.
 4. Go to Settings > Devices & services > Add integration > TV Mosaic Monitor.
 5. Enter the TV Mosaic server hostname/IP, port (default 9270), and optional HTTP Basic credentials.
 
@@ -19,12 +19,19 @@ Each detected tuner gets its own device with state, activity, active channels, s
 
 Disabled tuners may not be returned by the API or may appear in an inactive state. "Configured" is not necessarily the same as physically enabled. Idle tuners have unknown signal values, not zero. Device discovery is refreshed every 30 seconds; entities are added for newly detected IDs. No watching or recording is started to obtain signal measurements.
 
+## Recording preview and EPG
+
+- **Upcoming recordings 14 days** shows the number of timers with a nominal programme start in the next 14 rolling days. The `recordings` attribute contains the title, channel, start, nominal end, post-roll seconds, calculated recording end, and margin source. Times are Unix seconds; use Home Assistant's local time conversion for display.
+- Individual schedule margins take precedence; if the matched rule has no explicit margin or requests the default, the server's default is used. If the margin cannot be determined, it and the calculated end are unknown rather than guessed. The preview only shows timers actually returned by the TV Mosaic server: no speculative future episodes are generated. A failed timer request returns unknown, not zero.
+- Recording timers, rules and channel names refresh every five minutes; tuner readings still refresh every 30 seconds. The recording window is filtered on every snapshot.
+- **Refresh EPG** is an explicit button; the API may start a scan or fetch, but an accepted request does not mean the scan is complete. There is no automatic EPG refresh and no recording control.
+
 ## API and tests
 
-Uses the documented DVBLogic XML POST interface at `/mobile/`: `get_server_info`, `get_devices`, `get_device_status`, and optionally `get_recording_settings`.
+Uses the documented DVBLogic XML POST interface at `/mobile/`: `get_server_info`, `get_devices`, `get_device_status`, and optionally `get_recording_settings`, `get_recordings`, `get_schedules`, `get_channels`. The button is the only explicit invocation of `force_epg_update`.
 
 References: [TV Mosaic CE server](https://gitlab.com/tvmosaic/server), [TV Mosaic client API documentation](https://www.team-mediaportal.com/wiki/display/MediaPortal2/TVMosaic%2BClient%2BAPI%2BDocumentation).
 
 Run parser/client tests: `python -m unittest discover -s tests -v` (requires aiohttp).
 
-Version 0.1.0 is a **first test build** based on the published API contract, not yet tested on an actual TV Mosaic server or in Home Assistant. Recording schedules, EPG and control functions are intentionally not implemented yet.
+Version 0.1.0 was tested on a live TV Mosaic CE 8.0.0 server via Home Assistant. Version 0.2.0 adds EPG refresh and recording preview; the new endpoints are based on the published API contract and still require live verification.

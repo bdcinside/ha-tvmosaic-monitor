@@ -84,6 +84,14 @@
       },
       "lock": {
         "name": "Signal lock"
+      },
+      "recordings_14d": {
+        "name": "Upcoming recordings 14 days"
+      }
+    },
+    "button": {
+      "refresh_epg": {
+        "name": "Refresh EPG"
       }
     }
   }

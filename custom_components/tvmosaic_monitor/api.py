@@ -1,8 +1,9 @@
-"""Read-only TV Mosaic XML API with namespace-independent parsing."""
+"""TV Mosaic monitoring XML API and explicit EPG refresh."""
 from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+import time
 from xml.etree import ElementTree as ET
 
 import aiohttp
@@ -15,7 +16,17 @@ COMMANDS = {
     "get_devices": "devices",
     "get_device_status": "device_status",
     "get_recording_settings": "recording_settings",
+    "get_recordings": "recordings",
+    "get_schedules": "schedules",
+    "get_channels": "channels",
+    "force_epg_update": None,  # status-only reply
 }
+REQUEST_ROOTS = {
+    "get_schedules": "schedules_request",
+    "force_epg_update": "force_epg_update",
+}
+RECORDINGS_REFRESH_SECONDS = 300
+RECORDINGS_HORIZON_SECONDS = 14 * 24 * 60 * 60
 
 
 class APIError(Exception):
@@ -38,15 +49,17 @@ def parse_xml(raw: str) -> ET.Element:
     return root
 
 
-def parse_response(raw: str, expected: str) -> ET.Element:
+def parse_response(raw: str, expected: str | None) -> ET.Element:
     root = parse_xml(raw)
     if root.tag != "response":
         raise APIError("Unexpected response envelope")
-    code = root.findtext("status_code")
+    code = (root.findtext("status_code") or "").strip()
     if code == "2002":
         raise AuthError("Not authorized")
     if code != "0":
         raise APIError(f"TV Mosaic status code {code!r}")
+    if expected is None:
+        return root  # Command successful; no result payload required.
     result = root.find("xml_result")
     if result is None:
         raise APIError("Missing XML result")
@@ -100,12 +113,25 @@ class Tuner:
 
 
 @dataclass(frozen=True)
+class Recording:
+    id: str
+    title: str
+    channel: str
+    start: int
+    end: int
+    post_roll_seconds: int | None
+    recording_end: int | None
+    margin_source: str
+
+
+@dataclass(frozen=True)
 class Snapshot:
     version: str | None
     install_id: str | None
     tuners: tuple[Tuner, ...]
     total_space: int | None
     avail_space: int | None
+    recordings: tuple[Recording, ...] | None = None
 
 
 def parse_tuners(root: ET.Element) -> tuple[Tuner, ...]:
@@ -141,18 +167,86 @@ def parse_detail(root: ET.Element, tuner: Tuner) -> Tuner:
     return Tuner(tuner.id, tuner.name, tuner.state, status, channels)
 
 
+def parse_recordings(
+    recordings: ET.Element,
+    schedules: ET.Element | None,
+    channels: ET.Element | None,
+    settings: ET.Element | None,
+) -> tuple[Recording, ...]:
+    """Resolve the timer program's nominal end and the rule-specific margin."""
+    rules = {
+        rule.findtext("schedule_id"): rule
+        for rule in schedules.findall("schedule")
+        if rule.findtext("schedule_id")
+    } if schedules is not None else {}
+    names = {}
+    if channels is not None:
+        for channel in channels.findall("channel"):
+            name = channel.findtext("channel_name")
+            if name:
+                for key in ("channel_id", "channel_dvblink_id"):
+                    if channel_id := channel.findtext(key):
+                        names[channel_id] = name
+    default = number(settings.findtext("after_margin")) if settings is not None else None
+    parsed = {}
+    for item in recordings.findall("recording"):
+        rule = rules.get(item.findtext("schedule_id"))
+        # Explicitly disabled rules are not upcoming recordings. The timer's
+        # is_active flag refers to timer activity; do not filter future timers by it.
+        if rule is not None and (rule.findtext("active") or "").strip().lower() in ("false", "0"):
+            continue
+        program = item.find("program")
+        if program is None:
+            raise APIError("Recording timer missing program information")
+        start = number(program.findtext("start_time"))
+        duration = number(program.findtext("duration"))
+        if start is None or duration is None or start <= 0 or duration < 0:
+            raise APIError("Recording timer has invalid start or duration")
+        title = program.findtext("name")
+        if not title and rule is not None:
+            title = rule.findtext("manual/title")
+        channel_id = item.findtext("channel_id") or ""
+        margin, source = None, "unknown"
+        if rule is not None:
+            override = number(rule.findtext("margine_after"))
+            if override is None:
+                override = number(rule.findtext("margin_after"))
+            if override is not None and override >= 0:
+                margin, source = override, "schedule"
+            elif (override is None or override == -1) and default is not None and default >= 0:
+                margin, source = default, "default"
+        elif not item.findtext("schedule_id") and default is not None and default >= 0:
+            margin, source = default, "default"
+        end = start + duration
+        recording_id = item.findtext("recording_id") or f"{channel_id}:{start}:{title}"
+        parsed[recording_id] = Recording(
+            recording_id, title or "Unknown title",
+            names.get(channel_id) or channel_id or "Unknown channel",
+            start, end, margin, end + margin if margin is not None else None, source,
+        )
+    return tuple(sorted(parsed.values(), key=lambda r: (r.start, r.id)))
+
+
+def upcoming_recordings(recordings: tuple[Recording, ...] | None, now: float) -> tuple[Recording, ...] | None:
+    if recordings is None:
+        return None
+    return tuple(r for r in recordings if now <= r.start < now + RECORDINGS_HORIZON_SECONDS)
+
+
 class TVMosaicClient:
     def __init__(self, session, host: str, port: int = 9270,
                  username: str = "", password: str = ""):
         self.session = session
         self.url = URL.build(scheme="http", host=host, port=port, path="/mobile/")
         self.auth = aiohttp.BasicAuth(username, password) if username else None
+        self._recordings: tuple[Recording, ...] | None = None
+        self._recordings_poll_at: float | None = None
 
     async def request(self, command: str, **fields: str) -> ET.Element:
         if command not in COMMANDS:
             raise APIError("Command not allowed")
         expected = COMMANDS[command]
-        root = ET.Element(expected, xmlns=NS)
+        root = ET.Element(REQUEST_ROOTS.get(command, expected), xmlns=NS)
         for key, value in fields.items():
             ET.SubElement(root, key).text = value
         params = {
@@ -162,7 +256,7 @@ class TVMosaicClient:
         try:
             async with self.session.post(
                 self.url, data=params, auth=self.auth,
-                timeout=aiohttp.ClientTimeout(total=8), allow_redirects=False,
+                timeout=aiohttp.ClientTimeout(total=20 if command == "force_epg_update" else 8), allow_redirects=False,
             ) as response:
                 if response.status in (401, 403):
                     raise AuthError("HTTP authentication failed")
@@ -176,6 +270,40 @@ class TVMosaicClient:
                 return parse_response(chunks.decode("utf-8-sig"), expected)
         except (aiohttp.ClientError, asyncio.TimeoutError, UnicodeError) as exc:
             raise APIError("Connection or response failed") from exc
+
+    async def refresh_epg(self) -> None:
+        """Only called on an explicit button press, never by polling."""
+        await self.request("force_epg_update")
+        self._recordings_poll_at = None
+
+    async def _optional_request(self, command: str) -> ET.Element | None:
+        try:
+            return await self.request(command)
+        except AuthError:
+            raise
+        except APIError:
+            return None
+
+    async def _refresh_recordings(self, storage: ET.Element | None) -> None:
+        # Keep the 30-second tuner poll independent of expensive timer queries.
+        now = time.monotonic()
+        if self._recordings_poll_at is not None and now - self._recordings_poll_at < RECORDINGS_REFRESH_SECONDS:
+            return
+        try:
+            timers, schedules, channels = await asyncio.gather(
+                self._optional_request("get_recordings"),
+                self._optional_request("get_schedules"),
+                self._optional_request("get_channels"),
+            )
+            self._recordings = (
+                parse_recordings(timers, schedules, channels, storage)
+                if timers is not None else None
+            )
+        except AuthError:
+            raise
+        except APIError:
+            self._recordings = None
+        self._recordings_poll_at = now
 
     async def snapshot(self) -> Snapshot:
         server, devices = await asyncio.gather(
@@ -205,10 +333,12 @@ class TVMosaicClient:
         for tuner in tuners:
             detailed.append(await detail(tuner))
         storage = await disk()
+        await self._refresh_recordings(storage)
         return Snapshot(
             server.findtext("version"),
             server.findtext("install_id"),
             tuple(detailed),
             number(storage.findtext("total_space")) if storage is not None else None,
             number(storage.findtext("avail_space")) if storage is not None else None,
+            upcoming_recordings(self._recordings, time.time()),
         )

@@ -34,8 +34,18 @@ def count_channels(snapshot):
     return sum(len(t.channels or ()) for t in snapshot.tuners)
 
 
+def recording_attributes(snapshot):
+    if snapshot.recordings is None:
+        return None
+    return {"recordings": [asdict(r) for r in snapshot.recordings], "days": 14}
+
+
 SERVER = (
     Description(key="version", translation_key="version", name="Version", value=lambda s: s.version),
+    Description(key="recordings_14d", translation_key="recordings_14d",
+                name="Upcoming recordings 14 days", icon="mdi:calendar-clock",
+                value=lambda s: None if s.recordings is None else len(s.recordings),
+                attributes=recording_attributes),
     measurement("detected", "Detected tuners", lambda s: len(s.tuners), icon="mdi:satellite-variant"),
     measurement("configured", "Configured tuners", lambda s: sum(t.state == "active" for t in s.tuners)),
     measurement("streaming", "Streaming tuners", lambda s: sum(t.status == "streaming" for t in s.tuners)),
@@ -89,6 +99,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
 
 class MonitorSensor(CoordinatorEntity, SensorEntity):
     _attr_has_entity_name = True
+    _unrecorded_attributes = frozenset({"recordings"})
 
     def __init__(self, coordinator, identity, description, tuner=None):
         super().__init__(coordinator)

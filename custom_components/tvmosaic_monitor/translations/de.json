@@ -84,6 +84,14 @@
       },
       "lock": {
         "name": "Signal-Lock"
+      },
+      "recordings_14d": {
+        "name": "Aufnahmen nächste 14 Tage"
+      }
+    },
+    "button": {
+      "refresh_epg": {
+        "name": "EPG aktualisieren"
       }
     }
   }

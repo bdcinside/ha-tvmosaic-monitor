@@ -69,9 +69,10 @@ const card=new Card();
 card.setConfig({mode:'planned',cellspacing:2});
 assert.ok(card.shadowRoot.find(el=>el.tag==='style').textContent.includes('th,td{padding:2px 10px'));
 const css=card.shadowRoot.find(el=>el.tag==='style').textContent;
-assert.ok(css.includes('height:20px;min-height:0;max-height:20px;padding:0 6px'));
+assert.ok(css.includes('height:auto;min-height:0;padding:0;border:0'));
+assert.ok(css.includes('td button.row-action{color:var(--error-color,#b3261e);font-weight:700}'));
 assert.ok(css.includes('width:13px;height:13px;min-width:0;min-height:0;padding:0'));
-assert.ok(card.shadowRoot.find(el=>el.textContent==='Karte v0.4.8'));
+assert.ok(card.shadowRoot.find(el=>el.textContent==='Karte v0.4.9'));
 card.rows=[
   {id:'a',title:'Serie',channel:'TV',start:Math.floor(Date.now()/1000)+600,can_cancel:true},
   {id:'b',title:'Film',channel:'TV',start:Math.floor(Date.now()/1000)+1200,can_cancel:true}
@@ -154,9 +155,55 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   assert.equal(active.rows[0].id,'running');
   assert.equal(active.shadowRoot.find(el=>el.attributes.role==='searchbox'),undefined);
   assert.equal(active.shadowRoot.find(el=>el.tag==='input'&&el.type==='checkbox'),undefined);
-  assert.equal(active.shadowRoot.find(el=>el.tag==='button'&&el.textContent==='Abbrechen').disabled,false);
+  assert.equal(active.shadowRoot.find(el=>el.tag==='button'&&el.textContent==='Stoppen').disabled,false);
   let stopped;active.perform=(operation,ids)=>{stopped={operation,ids}};
-  active.shadowRoot.find(el=>el.tag==='button'&&el.textContent==='Abbrechen').dispatch('click');
+  active.shadowRoot.find(el=>el.tag==='button'&&el.textContent==='Stoppen').dispatch('click');
   assert.equal(stopped.operation,'stop');assert.equal(stopped.ids[0],'running');
-  console.log('Recording card: version alias, active mode, multi-selection, keyboard isolation, moved confirmation, safe cancellation, and stable search verified.');
+  const unified=new Card();
+  unified.setConfig({mode:'unified',cellspacing:2});
+  const now=Math.floor(Date.now()/1000);
+  const readCalls=[];
+  unified.call=async(action,operation)=>{
+    readCalls.push([action,operation]);
+    return {rows:operation==='delete' ? [
+      {id:'same',title:'Archiv',channel:'sixx',state:3,can_delete:true,start:now-86400,duration_seconds:3600,production_year:2014,episode_title:'Die Folge',details:{description:'Dramedy, USA 2014\nAltersfreigabe: ab 6\nDie Beschreibung.',production_country:'USA',age_rating:'ab 6'}},
+      {id:'running',title:'Live',channel:'TV',state:0,start:now-60}
+    ] : [
+      {id:'same',title:'Geplant',channel:'TV',start:now+3600,can_cancel:true},
+      {id:'later',title:'Später',channel:'TV',start:now+7200,can_cancel:true}
+    ]};
+  };
+  await unified.load();
+  assert.deepEqual(readCalls,[['list','delete'],['list','cancel']]);
+  assert.equal(unified.rows.length,4);
+  const displayed=unified.shadowRoot.find(el=>el.tag==='tbody').children;
+  assert.equal(displayed.map(el=>el.className).join(','),'kind-active,kind-planned,kind-planned,kind-archive');
+  assert.equal(displayed[0].find(el=>el.tag==='input').disabled,true);
+  assert.ok(displayed[0].find(el=>el.textContent==='Stoppen'));
+  assert.ok(displayed[1].find(el=>el.textContent==='Abbrechen'));
+  assert.ok(displayed[3].find(el=>el.textContent==='Löschen'));
+  displayed[3].find(el=>el.textContent==='ⓘ Info').dispatch('click');
+  const dialog=unified.shadowRoot.find(el=>el.className==='info-dialog');
+  assert.ok(dialog.find(el=>el.textContent==='Die Folge'));
+  assert.ok(dialog.find(el=>el.textContent==='USA'));
+  assert.ok(dialog.find(el=>el.textContent==='ab 6'));
+  assert.ok(dialog.find(el=>el.className==='info-description').textContent.includes('Die Beschreibung.'));
+  dialog.find(el=>el.textContent==='Schließen').dispatch('click');
+  assert.equal(unified.infoOpen,false);
+  assert.equal(unified.shadowRoot.find(el=>el.className==='info-dialog'),undefined);
+  const all=unified.shadowRoot.find(el=>el.attributes['aria-label']==='Alle verfügbaren Aufnahmen dieser Seite auswählen');
+  all.checked=true; all.dispatch('change');
+  assert.equal(unified.selected.size,3,'same ID in timer and archive must remain distinct');
+  assert.equal(unified.selection('archive').join(','),'same');
+  assert.equal(unified.selection('planned').join(','),'same,later');
+  const batchCalls=[];
+  unified.perform=(operation,ids)=>batchCalls.push([operation,ids.join(',')]);
+  unified.shadowRoot.find(el=>el.textContent==='2 ausgewählte stornieren').dispatch('click');
+  unified.shadowRoot.find(el=>el.textContent==='1 ausgewählte löschen').dispatch('click');
+  assert.deepEqual(batchCalls,[['cancel','same,later'],['delete','same']]);
+  const unifiedSearch=unified.shadowRoot.find(el=>el.attributes.role==='searchbox');
+  checkKeyboardIsolation(unifiedSearch);
+  unifiedSearch.value='läuft';unifiedSearch.dispatch('input');
+  assert.equal(unified.shadowRoot.find(el=>el.tag==='tbody').children.length,1);
+  console.log('Recording card: version alias, active mode, multi-selection, keyboard isolation, moved confirmation, safe cancellation, stable search, unified rows, collision-safe selection, and programme info verified.');
 })().catch(err=>{console.error(err);process.exitCode=1});

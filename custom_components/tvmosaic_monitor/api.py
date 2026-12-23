@@ -131,6 +131,15 @@ class Tuner:
 
 
 @dataclass(frozen=True)
+class ProgramDetails:
+    """Editorial metadata supplied by the recorder or EPG provider."""
+
+    description: str | None = None
+    age_rating: str | None = None
+    production_country: str | None = None
+
+
+@dataclass(frozen=True)
 class Recording:
     id: str
     title: str
@@ -157,6 +166,7 @@ class Recording:
     production_year_source: str | None = None
     can_cancel: bool = False
     episode_title_source: str | None = None
+    details: ProgramDetails | None = None
 
 
 @dataclass(frozen=True)
@@ -369,6 +379,28 @@ def description_lines(program: ET.Element) -> list[str]:
     return [line.strip() for line in desc.splitlines() if line.strip()]
 
 
+def program_details(program: ET.Element) -> ProgramDetails:
+    lines = description_lines(program)
+    age_rating = None
+    country = None
+    for line in lines[:8]:
+        if age_rating is None:
+            match = re.match(r"^(?:Altersfreigabe|FSK)\s*:\s*(.+)$", line, re.IGNORECASE)
+            if match:
+                age_rating = match.group(1)[:100]
+        if country is None and EPG_PRODUCTION_LINE.search(line):
+            match = re.search(
+                rf"(?:^|[,;]\s*)({EPG_COUNTRIES}(?:\s*[/,-]\s*{EPG_COUNTRIES})*)\s+(?:18|19|20)\d{{2}}\s*[.]?$",
+                line, re.IGNORECASE,
+            )
+            if match:
+                country = match.group(1)
+    description = "\n".join(lines)
+    if len(description) > 16000:
+        description = description[:16000] + "…"
+    return ProgramDetails(description or None, age_rating, country)
+
+
 def usable_episode_title(value: str | None, main_title: str | None) -> str | None:
     candidate = " ".join((value or "").split()).strip()
     if not candidate or candidate.casefold() in {"-", "–", "—", "unbekannt", "unknown", "n/a", "none"}:
@@ -521,6 +553,7 @@ def parse_recordings(
             genre=genre,
             episode_title=episode_title,
             episode_title_source=episode_title_source,
+            details=program_details(program),
             season=season,
             episode=episode,
             production_year_source=year_source,
@@ -558,6 +591,7 @@ class ArchivedRecording:
     genre: str | None
     broadcast_type: str
     episode_title_source: str | None = None
+    details: ProgramDetails | None = None
 
 
 def parse_archived_recording(item: ET.Element) -> ArchivedRecording:
@@ -581,6 +615,7 @@ def parse_archived_recording(item: ET.Element) -> ArchivedRecording:
         info.findtext("categories") or None,
         "repeat" if flag(info, "repeat") else "premiere" if flag(info, "premiere") else "unmarked",
         episode_title_source=episode_title_source,
+        details=program_details(info),
     )
 
 

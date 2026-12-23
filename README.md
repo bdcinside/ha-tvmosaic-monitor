@@ -57,15 +57,17 @@ A sortable Home Assistant flex-table-card example is in `examples/recordings-das
 
 After updating the integration and restarting Home Assistant, register this dashboard resource once under **Settings → Dashboards → Resources → Add resource** (advanced mode may be necessary):
 
-- URL: `/tvmosaic_monitor/recordings-card.js?v=0.4.8`
+- URL: `/tvmosaic_monitor/recordings-card.js?v=0.4.9`
 - Type: JavaScript module
 
 Add a manual dashboard card using [examples/management-dashboard.yaml](examples/management-dashboard.yaml):
 
 ```yaml
-type: custom:tvmosaic-recordings-card
-mode: both
-gap: 2
+type: custom:tvmosaic-recordings-card-v2
+mode: unified
+cellspacing: 2
+grid_options:
+  columns: full
 ```
 
 The planned list shows the next 28 days; the archive discovers the built-in recorder and uses its date-sorted recorded-TV container, with paged reading for oversized responses. Both have search, sortable columns, paging and explicit refresh. An optional `entry_id` per card selects the Home Assistant config entry if multiple TV Mosaic servers are configured. The existing flex-table-card remains supported for read-only observation.
@@ -151,3 +153,22 @@ grid_options:
 ```
 
 The previous custom-card name remains a compatibility alias on freshly loaded dashboards. Archive objects with no reported running state are not guessed to be active.
+
+
+## Version 0.4.9: one unified recordings table and programme information
+
+Update the integration, restart Home Assistant, and edit the existing JavaScript module resource to `/tvmosaic_monitor/recordings-card.js?v=0.4.9`. Remove duplicate older resources and reload the frontend. The table footer must show **Karte v0.4.9**.
+
+```yaml
+type: custom:tvmosaic-recordings-card-v2
+mode: unified
+cellspacing: 2
+grid_options:
+  columns: full
+```
+
+The unified mode shows scheduled recordings for the next four weeks, active recorded-TV objects (server state 0) and the existing archive in a single sortable, searchable table. Active rows are green, planned rows blue, and archive rows use the normal text colour (black in the light theme). The default order is active, then upcoming by ascending start time, then archive by descending start time. Every column can be sorted. It refreshes every 30 seconds when visible and idle; automatic refresh is paused during search input, selections, information popups and confirmations. The timer and archive lists are separate API requests, so their contents may change between requests near the start of a recording.
+
+The compact Info text control opens a modal with the programme's actual channel, date/time, duration, episode title, editorial year, genre, season/episode, production country and age rating where supplied, plus the EPG description. The production country and rating are taken only from recognizable editorial metadata lines. No thumbnails or external metadata are requested. Unknown fields are omitted. Descriptions are exposed through the management websocket, not added to the existing recording sensor attributes.
+
+The compact red Abbrechen, Stoppen and Löschen row controls use the existing two-stage confirmation. Planned and archived selections are kept separate even if their server IDs coincide, and separate batch actions preserve their distinct server operations (up to 100 per batch). Active recordings can only be stopped individually; no new API mutation commands have been introduced. Previous individual and stacked modes remain available. Synthetic tests cover combined sorting, separate selections, state-specific actions, metadata, information popups and the existing safety checks. Actual operation and optical appearance on the user's Home Assistant instance remain unverified.

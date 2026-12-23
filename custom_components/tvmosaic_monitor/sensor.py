@@ -39,7 +39,7 @@ def count_channels(snapshot):
 def recording_attributes(snapshot):
     if snapshot.recordings is None:
         return None
-    return {"recordings": [asdict(r) for r in snapshot.recordings], "days": RECORDINGS_HORIZON_DAYS}
+    return {"recordings": [{k: v for k, v in asdict(r).items() if k != "details"} for r in snapshot.recordings], "days": RECORDINGS_HORIZON_DAYS}
 
 EPG_STATUS_OPTIONS = [
     "not_observed", "requesting", "awaiting_scan", "scanning", "scan_finished",

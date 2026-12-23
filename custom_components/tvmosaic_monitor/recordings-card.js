@@ -1,5 +1,5 @@
 /* TV Mosaic recording manager, no external scripts or dependencies. */
-const TVMOSAIC_CARD_VERSION = "0.4.8";
+const TVMOSAIC_CARD_VERSION = "0.4.9";
 const TVMOSAIC_CARD_TAG = "tvmosaic-recordings-card-v2";
 class TVMosaicRecordingsCard extends HTMLElement {
   constructor() {
@@ -17,7 +17,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
     this.busy = false; this.loaded = false; this.message = ''; this.error = false; this.listError = false;
   }
   setConfig(config) {
-    if (!['planned','archive','active','both','all'].includes(config.mode)) throw new Error('mode: planned, archive, active, both oder all erforderlich');
+    if (!['planned','archive','active','both','all','unified'].includes(config.mode)) throw new Error('mode: unified, planned, archive, active, both oder all erforderlich');
     this.stopPolling();
     const cellspacing = config.cellspacing ?? 9;
     if (typeof cellspacing !== 'number' || !Number.isFinite(cellspacing) || cellspacing < 0 || cellspacing > 32) {
@@ -25,7 +25,8 @@ class TVMosaicRecordingsCard extends HTMLElement {
     }
     this.cellspacing = cellspacing;
     this.config = config; this.entryId = config.entry_id; this.rows = [];
-    this.selected.clear(); this.page = 0; this.loaded = false; this.listError = false;
+    this.selected.clear(); this.page = 0; this.loaded = false; this.listError = false; this.infoOpen=false;
+    this.sortKey = config.mode === 'unified' ? 'kind' : 'start';
     this.direction = config.mode === 'archive' ? -1 : 1;
     this.subcards = [];
     if (['both','all'].includes(config.mode)) {
@@ -64,8 +65,8 @@ class TVMosaicRecordingsCard extends HTMLElement {
     if(this.pollTimer!=null){clearInterval(this.pollTimer);this.pollTimer=null;}
   }
   startPolling() {
-    if(!this.active||!this.isConnected||this.pollTimer!=null)return;
-    this.pollTimer=setInterval(()=>{if(this._hass&&!document.hidden&&!this.busy)this.load()},30000);
+    if((!this.active&&!this.unified)||!this.isConnected||this.pollTimer!=null)return;
+    this.pollTimer=setInterval(()=>{if(this._hass&&!document.hidden&&!this.busy&&!this.infoOpen&&!this.selected.size&&this.shadowRoot.activeElement?.getAttribute('role')!=='searchbox')this.load()},30000);
   }
   init() {
     if (['both','all'].includes(this.config?.mode)) return;
@@ -74,7 +75,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
     }
   }
   getCardSize() { return this.config?.mode === 'all' ? 17 : this.config?.mode === 'both' ? 14 : this.active ? 3 : 7; }
-  static getStubConfig() { return {mode:'all',gap:2,cellspacing:2}; }
+  static getStubConfig() { return {mode:'unified',cellspacing:2}; }
   async call(action, operation, extra = {}) {
     const reply = await this._hass.callWS({
       type:'tvmosaic_monitor/manage', action, operation,
@@ -85,15 +86,40 @@ class TVMosaicRecordingsCard extends HTMLElement {
   }
   get archive() { return this.config?.mode === 'archive'; }
   get active() { return this.config?.mode === 'active'; }
+  get unified() { return this.config?.mode === 'unified'; }
+  kindOf(row) {
+    return this.unified ? row.kind : this.active || (this.archive && row.state===0) ? 'active' : this.archive ? 'archive' : 'planned';
+  }
+  rowKey(row) { return this.unified ? this.kindOf(row)+':'+row.id : row.id; }
+  status(row) {
+    const kind=this.kindOf(row);
+    return kind==='planned' ? 'Geplant' : kind==='active' ? 'Läuft' :
+      ({1:'Fehler',2:'Abgebrochen',3:'Aufgenommen'}[row.state]||'Status unbekannt');
+  }
+  selection(kind) {
+    return this.rows.filter(r=>this.kindOf(r)===kind&&this.selected.has(this.rowKey(r))&&this.isSelectable(r)).map(r=>r.id);
+  }
   async load(preserve = false) {
     if (this.busy) return;
     this.busy = true;
     if (!preserve) { this.message = ''; this.error = false; }
     this.render();
     try {
-      const result = await this.call('list', this.active ? 'stop' : this.archive ? 'delete' : 'cancel');
-      this.rows = this.active ? result.rows.filter(r=>r.state===0) : result.rows; this.listError = false;
-      const eligible = new Set(this.rows.filter(r=>this.isSelectable(r)).map(r=>r.id));
+      if(this.unified){
+        // Archive state 0 is the server's actual in-progress recording, not an inferred timer state.
+        // Sequential requests bind both lists to the same resolved entry.
+        const archive=await this.call('list','delete');
+        const planned=await this.call('list','cancel');
+        this.rows=[
+          ...archive.rows.map(r=>({...r,kind:r.state===0?'active':'archive'})),
+          ...planned.rows.map(r=>({...r,kind:'planned'}))
+        ];
+      }else{
+        const result = await this.call('list', this.active ? 'stop' : this.archive ? 'delete' : 'cancel');
+        this.rows = this.active ? result.rows.filter(r=>r.state===0) : result.rows;
+      }
+      this.listError = false;
+      const eligible = new Set(this.rows.filter(r=>this.isSelectable(r)).map(r=>this.rowKey(r)));
       this.selected = new Set([...this.selected].filter(id=>eligible.has(id)));
       this.lastLoaded = new Date();
     } catch (e) {
@@ -128,6 +154,13 @@ class TVMosaicRecordingsCard extends HTMLElement {
   }
   columns() {
     const minutes = value => value == null ? '–' : Math.round(value/60);
+    if(this.unified) return [
+      ['kind','Status'], ['start','Datum / Beginn',v=>this.date(v)],
+      ['channel','Sender'], ['title','Titel'], ['episode_title','Episodentitel'],
+      ['production_year','Jahr'], ['season','Staffel'], ['episode','Folge'],
+      ['duration_seconds','Länge (min)',minutes],
+      ['post_roll_seconds','Nachlauf (min)',minutes], ['genre','Genre']
+    ];
     if(this.active) return [
       ['start','Aufnahmebeginn',v=>this.date(v)], ['channel','Sender'], ['title','Titel'],
       ['episode_title','Episodentitel'], ['production_year','Jahr'],
@@ -149,8 +182,13 @@ class TVMosaicRecordingsCard extends HTMLElement {
   }
   filtered() {
     const q=this.query.toLocaleLowerCase('de-DE');
-    return this.rows.filter(r=>!q || [r.title,r.channel,r.episode_title,r.production_year,r.season,r.episode,r.genre,this.date(r.start)].some(v=>String(v??'').toLocaleLowerCase('de-DE').includes(q)))
+    return this.rows.filter(r=>!q || [r.title,r.channel,r.episode_title,r.production_year,r.season,r.episode,r.genre,this.status(r),this.date(r.start)].some(v=>String(v??'').toLocaleLowerCase('de-DE').includes(q)))
       .sort((a,b)=>{
+        if(this.sortKey==='kind'){
+          const rank={active:0,planned:1,archive:2};
+          return this.direction*(rank[a.kind]-rank[b.kind]) ||
+            (a.kind==='planned'?a.start-b.start:b.start-a.start);
+        }
         const x=a[this.sortKey], y=b[this.sortKey];
         if (x==null && y==null) return 0;
         if (x==null) return 1; if (y==null) return -1;
@@ -158,7 +196,44 @@ class TVMosaicRecordingsCard extends HTMLElement {
       });
   }
   isSelectable(row) {
-    return !this.active && (this.archive ? row.can_delete === true : row.can_cancel === true && (row.recording_start ?? row.start) > Date.now()/1000);
+    const kind=this.kindOf(row);
+    return kind==='archive' ? row.can_delete === true :
+      kind==='planned' && row.can_cancel === true && (row.recording_start ?? row.start) > Date.now()/1000;
+  }
+  showInfo(row) {
+    if(this.infoOpen || this.busy) return;
+    this.infoOpen=true;
+    const dialog=this.element('dialog',undefined,'info-dialog');
+    dialog.setAttribute('aria-label','Sendungsinformationen: '+row.title);
+    dialog.append(this.element('h3',row.title));
+    if(row.episode_title) dialog.append(this.element('div',row.episode_title,'episode-title'));
+    const facts=this.element('dl',undefined,'info-facts');
+    const duration=row.duration_seconds;
+    const details=row.details||{};
+    const length=duration==null?null:Math.floor(duration/3600)+':'+String(Math.floor(duration%3600/60)).padStart(2,'0')+':'+String(duration%60).padStart(2,'0');
+    const fields=[
+      ['Status',this.status(row)],['Sender',row.channel],
+      ['Datum / Beginn',this.date(row.start)],['Länge',length],
+      ['Sendungsende',row.end==null?null:this.date(row.end,true)],
+      ['Nachlauf',row.post_roll_seconds==null?null:Math.round(row.post_roll_seconds/60)+' min'],
+      ['Genre',row.genre],['Produktionsjahr',row.production_year],
+      ['Produktionsland',details.production_country],['Altersfreigabe',details.age_rating],
+      ['Staffel',row.season],['Folge',row.episode],
+      ['Dateigröße',row.size==null?null:(row.size/1073741824).toLocaleString('de-DE',{maximumFractionDigits:2})+' GiB']
+    ];
+    for(const [label,value] of fields){
+      if(value!=null && value!=='')facts.append(this.element('dt',label),this.element('dd',String(value)));
+    }
+    dialog.append(facts,this.element('div',details.description||'Keine EPG-Beschreibung verfügbar.','info-description'));
+    const close=this.button('Schließen',()=>dialog.close());
+    dialog.append(close);this.shadowRoot.append(dialog);
+    dialog.addEventListener('close',()=>{this.infoOpen=false;dialog.remove()},{once:true});
+    dialog.showModal();close.focus();
+  }
+  rowButton(label, callback, disabled=false, danger=false) {
+    const b=this.button(label,callback,disabled,danger);
+    b.className=danger?'row-action danger':'row-info';
+    return b;
   }
   async ask(title, rows, label, finalSlot = null) {
     const dialog=this.element('dialog'); const heading=this.element('h3',title);
@@ -206,7 +281,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
       if (slot===null) return;
       const reply=await this.call('execute',operation,{token:confirmed.token,confirmation_slot:slot});
       const succeeded=reply.results.filter(r=>r.ok), failed=reply.results.filter(r=>!r.ok);
-      for(const row of succeeded) this.selected.delete(row.id);
+      for(const row of succeeded) this.selected.delete(this.unified?({cancel:'planned',delete:'archive',stop:'active'}[operation]+':'+row.id):row.id);
       this.message=succeeded.length+' erfolgreich vom Server bestätigt'+(failed.length?' · '+failed.length+' nicht bestätigt: '+failed.map(r=>r.title+' ('+r.error+')').join('; '):'');
       this.error=failed.length>0;
       completed=true;
@@ -227,7 +302,14 @@ class TVMosaicRecordingsCard extends HTMLElement {
       .scroll{overflow:auto;max-height:70vh} table{width:100%;border-collapse:collapse;font-size:.88rem;line-height:1.15}
       th,td{padding:${this.cellspacing}px 10px;text-align:left;border-bottom:1px solid var(--divider-color,#ddd);vertical-align:middle;line-height:1.15}
       td:last-child{white-space:nowrap}
-      td button{font-size:.78rem;line-height:1;height:20px;min-height:0;max-height:20px;padding:0 6px;border-radius:4px;box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;vertical-align:middle;margin:0}
+      td button.row-action,td button.row-info{appearance:none;font-size:inherit;line-height:inherit;height:auto;min-height:0;padding:0;border:0;border-radius:2px;background:none;display:inline;white-space:nowrap;vertical-align:baseline;margin:0 4px 0 0}
+      td button.row-action{color:var(--error-color,#b3261e);font-weight:700}
+      td button.row-info{color:var(--secondary-text-color,#555);font-weight:600}
+      td button.row-action:not(:disabled):hover,td button.row-info:not(:disabled):hover{text-decoration:underline;background:var(--divider-color,#ddd)}
+      td button:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+      tr.kind-archive{color:var(--primary-text-color,#111)}
+      tr.kind-planned{color:var(--tvmosaic-planned-color,var(--info-color,#1565c0))}
+      tr.kind-active{color:var(--tvmosaic-active-color,var(--success-color,#237a32));font-weight:500}
       td input[type=checkbox],th input[type=checkbox]{width:13px;height:13px;min-width:0;min-height:0;padding:0;margin:0;box-sizing:border-box;vertical-align:middle}
       th{position:sticky;top:0;background:var(--secondary-background-color,#eee);white-space:nowrap;z-index:1}
       th button{border:0;background:none;padding:0;white-space:nowrap;font-weight:600;line-height:1.15;min-height:0;height:auto;margin:0}
@@ -237,10 +319,17 @@ class TVMosaicRecordingsCard extends HTMLElement {
       .error{color:var(--error-color,#b3261e)} .notice{font-size:.86rem;color:var(--secondary-text-color);border-inline-start:3px solid var(--warning-color,#e6a23c);padding:7px 10px;margin:6px 0 12px}.preview{max-height:40vh;overflow:auto;padding-left:22px}
       dialog{border:1px solid var(--divider-color,#aaa);border-radius:12px;padding:20px;width:min(90vw,540px);max-width:90vw;box-sizing:border-box;color:var(--primary-text-color);background:var(--card-background-color,#fff)}
       .confirm-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:12px}.confirm-actions button{min-width:0;padding:10px 4px;overflow-wrap:anywhere}
+      .info-dialog{max-height:85vh;overflow:auto}
+      .info-dialog h3{margin:0 0 8px;font-size:1.2rem}
+      .episode-title{font-weight:600;margin-bottom:12px}
+      .info-facts{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 16px;margin:12px 0}
+      .info-facts dt{color:var(--secondary-text-color)}
+      .info-facts dd{margin:0;overflow-wrap:anywhere}
+      .info-description{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.45;margin:16px 0}
       dialog::backdrop{background:#0007} input[type=checkbox]{accent-color:var(--primary-color)}
     `;root.append(style);
     const card=this.element('ha-card'); root.append(card);
-    card.append(this.element('h2',this.config.title||(this.active?'TV Mosaic – Laufende Aufnahmen':this.archive?'TV Mosaic – Gespeicherte Aufnahmen':'TV Mosaic – Geplante Aufnahmen (4 Wochen)')));
+    card.append(this.element('h2',this.config.title||(this.unified?'TV Mosaic – Aufnahmen':this.active?'TV Mosaic – Laufende Aufnahmen':this.archive?'TV Mosaic – Gespeicherte Aufnahmen':'TV Mosaic – Geplante Aufnahmen (4 Wochen)')));
     card.append(this.element('p','Experimenteller Konzeptnachweis · Keine Garantie für Fehlerfreiheit · Nutzung auf eigenes Risiko. Wichtige Aufnahmen vorher sichern.','notice'));
     const toolbar=this.element('div',undefined,'toolbar');
     const results=this.element('div');
@@ -257,8 +346,15 @@ class TVMosaicRecordingsCard extends HTMLElement {
     toolbar.append(this.button('Aktualisieren',()=>this.load(),this.busy));
     if(!this.active){
       const selectedCount=this.selected.size;
-      toolbar.append(this.button(selectedCount+(this.archive?' ausgewählte löschen':' ausgewählte stornieren'),()=>this.perform(this.archive?'delete':'cancel',[...this.selected]),this.busy||!selectedCount||selectedCount>100,true),
-        this.button('Auswahl aufheben',()=>{this.selected.clear();this.render()},this.busy||!selectedCount));
+      if(this.unified){
+        for(const [kind,operation,label] of [['planned','cancel','stornieren'],['archive','delete','löschen']]){
+          const ids=this.selection(kind);
+          toolbar.append(this.button(ids.length+' ausgewählte '+label,()=>this.perform(operation,this.selection(kind)),this.busy||!ids.length||ids.length>100,true));
+        }
+      } else {
+        toolbar.append(this.button(selectedCount+(this.archive?' ausgewählte löschen':' ausgewählte stornieren'),()=>this.perform(this.archive?'delete':'cancel',[...this.selected]),this.busy||!selectedCount||selectedCount>100,true));
+      }
+      toolbar.append(this.button('Auswahl aufheben',()=>{this.selected.clear();this.render()},this.busy||!selectedCount));
     }
     card.append(toolbar, results);
     this.renderResults(results);
@@ -274,27 +370,27 @@ class TVMosaicRecordingsCard extends HTMLElement {
     const scroll=this.element('div',undefined,'scroll'), table=this.element('table'), thead=this.element('thead'), hr=this.element('tr'), body=this.element('tbody');
     if(!this.active){
       const th=this.element('th'), checkbox=this.element('input');checkbox.type='checkbox';checkbox.setAttribute('aria-label','Alle verfügbaren Aufnahmen dieser Seite auswählen');
-      const eligible=visible.filter(r=>this.isSelectable(r));checkbox.checked=eligible.length>0&&eligible.every(r=>this.selected.has(r.id));
-      checkbox.disabled=this.busy||!eligible.length;checkbox.addEventListener('change',()=>{eligible.forEach(r=>checkbox.checked?this.selected.add(r.id):this.selected.delete(r.id));this.render()});th.append(checkbox);hr.append(th);
+      const eligible=visible.filter(r=>this.isSelectable(r));checkbox.checked=eligible.length>0&&eligible.every(r=>this.selected.has(this.rowKey(r)));
+      checkbox.disabled=this.busy||!eligible.length;checkbox.addEventListener('change',()=>{eligible.forEach(r=>checkbox.checked?this.selected.add(this.rowKey(r)):this.selected.delete(this.rowKey(r)));this.render()});th.append(checkbox);hr.append(th);
     }
     const cols=this.columns();
     for(const [key,label] of cols){const th=this.element('th');th.setAttribute('aria-sort',this.sortKey===key?(this.direction===1?'ascending':'descending'):'none');th.append(this.button(label+(this.sortKey===key?(this.direction===1?' ↑':' ↓'):''),()=>{this.direction=this.sortKey===key?-this.direction:1;this.sortKey=key;this.page=0;this.render()},this.busy));hr.append(th)}
     hr.append(this.element('th','Aktion'));thead.append(hr);table.append(thead);
     for(const r of visible){
-      const tr=this.element('tr');
-      if(!this.active){const td=this.element('td'), cb=this.element('input');cb.type='checkbox';cb.checked=this.selected.has(r.id);cb.disabled=this.busy||!this.isSelectable(r);cb.setAttribute('aria-label','Auswählen: '+r.title);cb.addEventListener('change',()=>{cb.checked?this.selected.add(r.id):this.selected.delete(r.id);this.render()});td.append(cb);tr.append(td)}
+      const tr=this.element('tr',undefined,'kind-'+this.kindOf(r));
+      if(!this.active){const td=this.element('td'), cb=this.element('input');cb.type='checkbox';cb.checked=this.selected.has(this.rowKey(r));cb.disabled=this.busy||!this.isSelectable(r);cb.setAttribute('aria-label','Auswählen: '+r.title);cb.addEventListener('change',()=>{cb.checked?this.selected.add(this.rowKey(r)):this.selected.delete(this.rowKey(r));this.render()});td.append(cb);tr.append(td)}
       for(const [key,,format] of cols){
-        const td=this.element('td',format?format(r[key]):String(r[key]??'–'));
+        const td=this.element('td',key==='kind'?this.status(r):format?format(r[key]):String(r[key]??'–'));
         if(key==='production_year'&&r.production_year_source)td.title=r.production_year_source==='short_desc'?'Produktionsangabe in EPG-Beschreibung':'Strukturiertes Jahresfeld';
         if(key==='episode_title'&&r.episode_title_source)td.title=r.episode_title_source==='short_desc'?'Episodentitel aus EPG-Beschreibung':'Strukturiertes Episodentitelfeld';
         tr.append(td);
       }
       const action=this.element('td');
-      if(this.active) action.append(this.button('Abbrechen',()=>this.perform('stop',[r.id]),this.busy||r.state!==0,true));
-      else if(!this.archive) action.append(this.button('Stornieren',()=>this.perform('cancel',[r.id]),this.busy||!this.isSelectable(r),true));
-      else if(r.state===0) action.append(this.button('Stoppen',()=>this.perform('stop',[r.id]),this.busy,true));
-      else if(!r.can_delete) action.append(this.element('span','Nicht freigegeben','muted'));
-      else action.append(this.button('Löschen',()=>this.perform('delete',[r.id]),this.busy,true));
+      action.append(this.rowButton('ⓘ Info',()=>this.showInfo(r),this.busy));
+      const kind=this.kindOf(r);
+      if(kind==='active') action.append(this.rowButton('Stoppen',()=>this.perform('stop',[r.id]),this.busy||r.state!==0,true));
+      else if(kind==='planned') action.append(this.rowButton('Abbrechen',()=>this.perform('cancel',[r.id]),this.busy||!this.isSelectable(r),true));
+      else action.append(this.rowButton('Löschen',()=>this.perform('delete',[r.id]),this.busy||!this.isSelectable(r),true));
       tr.append(action);body.append(tr);
     }
     table.append(body);scroll.append(table);card.append(scroll);
@@ -309,4 +405,4 @@ class TVMosaicRecordingsCard extends HTMLElement {
 if(!customElements.get(TVMOSAIC_CARD_TAG))customElements.define(TVMOSAIC_CARD_TAG,TVMosaicRecordingsCard);
 if(!customElements.get('tvmosaic-recordings-card'))customElements.define('tvmosaic-recordings-card',class extends TVMosaicRecordingsCard {});
 window.customCards=window.customCards||[];
-window.customCards.push({type:TVMOSAIC_CARD_TAG,name:'TV Mosaic Aufnahmen',description:'Laufende, geplante und gespeicherte Aufnahmen mit zweistufiger Bestätigung'});
+window.customCards.push({type:TVMOSAIC_CARD_TAG,name:'TV Mosaic Aufnahmen',description:'Gemeinsame Aufnahmeverwaltung mit Sendungsinformationen und zweistufiger Bestätigung'});

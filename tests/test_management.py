@@ -33,12 +33,27 @@ class ManagementTest(unittest.TestCase):
         result = api.parse_archived_recording(element)
         self.assertEqual((result.episode_title, result.episode_title_source), ("Weißt du, wer du bist?", "short_desc"))
         self.assertEqual(result.production_year, 2014)
+        self.assertEqual(result.details.age_rating, "ab 6")
+        self.assertEqual(result.details.production_country, "USA")
+        self.assertIn("Cristina rettet ihrem Patienten das Leben.", result.details.description)
 
     def test_timer_episode_title_from_description(self):
         row = api.parse_xml("<recordings><recording><recording_id>real</recording_id><program><name>Grey's Anatomy</name><start_time>1900000000</start_time><duration>3300</duration><subname> </subname><short_desc>Weißt du, wer du bist?&lt;br/&gt;Dramedy, USA 2014&lt;br/&gt;Altersfreigabe: ab 6</short_desc></program></recording></recordings>")
         parsed = api.parse_recordings(row,None,None,None)[0]
         self.assertEqual((parsed.episode_title, parsed.episode_title_source), ("Weißt du, wer du bist?", "short_desc"))
         self.assertEqual((parsed.production_year, parsed.production_year_source), (2014, "short_desc"))
+        self.assertEqual(parsed.details.description, "Weißt du, wer du bist?\nDramedy, USA 2014\nAltersfreigabe: ab 6")
+        self.assertEqual(parsed.details.age_rating, "ab 6")
+        self.assertEqual(parsed.details.production_country, "USA")
+
+    def test_details_without_editorial_fields(self):
+        details = api.program_details(api.parse_xml("<program><name>Test</name></program>"))
+        self.assertIsNone(details.description)
+        self.assertIsNone(details.age_rating)
+        self.assertIsNone(details.production_country)
+        details = api.program_details(api.parse_xml("<program><short_desc>Ein Film von 2014.</short_desc></program>"))
+        self.assertIsNone(details.production_country)
+        self.assertIsNone(details.age_rating)
 
     def test_episode_title_source_priority_and_ambiguity(self):
         def extract(desc, subtitle=None, series="Series"):

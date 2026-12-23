@@ -1,4 +1,5 @@
 type: custom:tvmosaic-recordings-card-v2
-mode: all
-gap: 2
+mode: unified
 cellspacing: 2
+grid_options:
+  columns: full

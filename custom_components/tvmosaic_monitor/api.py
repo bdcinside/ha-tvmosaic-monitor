@@ -28,6 +28,13 @@ COMMANDS = {
     "remove_recording": None,
     "remove_object": None,
     "stop_recording": None,
+    "get_object_resume_info": "resume_info",
+    "set_object_resume_info": None,
+    "get_streaming_capabilities": "streaming_caps",
+    "search_epg": "epg_searcher",
+    "get_favorites": "favorites",
+    "play_channel": "stream",
+    "stop_channel": None,
 }
 REQUEST_ROOTS = {
     "get_schedules": "schedules_request",
@@ -36,6 +43,10 @@ REQUEST_ROOTS = {
     "remove_recording": "remove_recording",
     "remove_object": "object_remover",
     "stop_recording": "stop_recording",
+    "get_object_resume_info": "get_resume_info",
+    "set_object_resume_info": "set_resume_info",
+    "stop_channel": "stop_stream",
+    "get_favorites": "channels",
 }
 RECORDINGS_REFRESH_SECONDS = 300
 RECORDINGS_HORIZON_DAYS = 28
@@ -592,6 +603,8 @@ class ArchivedRecording:
     broadcast_type: str
     episode_title_source: str | None = None
     details: ProgramDetails | None = None
+    playback_url: str | None = None
+    thumbnail_url: str | None = None
 
 
 def parse_archived_recording(item: ET.Element) -> ArchivedRecording:
@@ -616,7 +629,59 @@ def parse_archived_recording(item: ET.Element) -> ArchivedRecording:
         "repeat" if flag(info, "repeat") else "premiere" if flag(info, "premiere") else "unmarked",
         episode_title_source=episode_title_source,
         details=program_details(info),
+        playback_url=item.findtext("url"),
+        thumbnail_url=item.findtext("thumbnail"),
     )
+
+
+def public_recording(row):
+    """Media addresses stay on the backend, never in the archive or confirmation payloads."""
+    data = asdict(row)
+    data["has_playback"] = bool(data.pop("playback_url", None))
+    data["has_thumbnail"] = bool(data.pop("thumbnail_url", None))
+    return data
+
+
+def parse_live_channels(channels: ET.Element, epg: ET.Element | None, now: int) -> list[dict]:
+    programmes = {}
+    if epg is not None:
+        for group in epg.findall("channel_epg"):
+            cid = group.findtext("channel_id")
+            parsed = []
+            for p in group.findall("dvblink_epg/program"):
+                start, duration = positive(p.findtext("start_time")), positive(p.findtext("duration"))
+                if start is not None and duration is not None:
+                    parsed.append((start, duration, p))
+            programmes[cid] = sorted(parsed, key=lambda x: x[0])
+    rows = []
+    for c in channels.findall("channel"):
+        cid, stream_id = c.findtext("channel_id"), c.findtext("channel_dvblink_id")
+        if not cid or not stream_id or number(c.findtext("channel_type")) != 0:
+            continue
+        ps = programmes.get(cid, [])
+        current = next((p for p in ps if p[0] <= now < p[0] + p[1]), None)
+        following = next((p for p in ps if p[0] >= (current[0] + current[1] if current else now)), None)
+        start, duration, program = current if current else (None, None, None)
+        title = program.findtext("name") if program is not None else None
+        year, source, season, episode = editorial_metadata(program) if program is not None else (None, None, None, None)
+        episode_title, episode_source = extract_episode_title(program, title) if program is not None else (None, None)
+        rows.append({
+            "id": stream_id, "channel": c.findtext("channel_name") or cid,
+            "channel_number": number(c.findtext("channel_number")),
+            "title": title or "Kein EPG",
+            "start": start, "end": start + duration if start is not None else None,
+            "duration_seconds": duration,
+            "next_title": following[2].findtext("name") if following else None,
+            "next_start": following[0] if following else None,
+            "production_year": year, "production_year_source": source,
+            "season": season, "episode": episode, "episode_title": episode_title,
+            "episode_title_source": episode_source,
+            "genre": program.findtext("categories") if program is not None else None,
+            "details": asdict(program_details(program)) if program is not None else None,
+            "locked": flag(c, "channel_child_lock") is True,
+            "encrypted": number(c.findtext("channel_encrypted")) == 1,
+        })
+    return sorted(rows, key=lambda r: (r["channel_number"] is None, r["channel_number"] or 0, r["channel"].casefold()))
 
 
 class TVMosaicClient:
@@ -629,14 +694,22 @@ class TVMosaicClient:
         self._recordings: tuple[Recording, ...] | None = None
         self._recordings_poll_at: float | None = None
         self.epg = EPGTracker()
+        self.archive_items: dict[str, ArchivedRecording] = {}
+        self.resume_cache: dict[str, tuple[float, int | None]] = {}
+        self.resume_lock = asyncio.Semaphore(3)
 
-    async def request(self, command: str, **fields: str) -> ET.Element:
+    async def request(self, command: str, **fields: str | ET.Element) -> ET.Element:
         if command not in COMMANDS:
             raise APIError("Command not allowed")
         expected = COMMANDS[command]
         root = ET.Element(REQUEST_ROOTS.get(command, expected), xmlns=NS)
         for key, value in fields.items():
-            ET.SubElement(root, key).text = value
+            if isinstance(value, ET.Element):
+                if value.tag != key:
+                    raise APIError("Invalid nested XML parameter")
+                root.append(value)
+            else:
+                ET.SubElement(root, key).text = value
         params = {
             "command": command,
             "xml_param": ET.tostring(root, encoding="unicode", short_empty_elements=command != "get_object"),
@@ -726,7 +799,55 @@ class TVMosaicClient:
                     break
         else:
             add_page(self._archive_page(result))
+        self.archive_items = rows
+        self.resume_cache = {key: value for key, value in self.resume_cache.items() if key in rows}
         return tuple(sorted(rows.values(), key=lambda row: (row.start, row.id), reverse=True))
+
+    async def resume_position(self, object_id: str) -> int | None:
+        if object_id not in self.archive_items:
+            raise APIError("Recording not found in current archive")
+        cached = self.resume_cache.get(object_id)
+        now = time.monotonic()
+        if cached and now - cached[0] < 300:
+            return cached[1]
+        async with self.resume_lock:
+            try:
+                reply = await self.request("get_object_resume_info", object_id=object_id)
+                pos = nonnegative(reply.findtext("pos"))
+            except AuthError:
+                raise
+            except APIError:
+                pos = None
+            self.resume_cache[object_id] = (time.monotonic(), pos)
+            return pos
+
+    async def set_resume_position(self, object_id: str, pos: int) -> None:
+        row = self.archive_items.get(object_id)
+        if row is None or row.state not in (2, 3) or type(pos) is not int or pos < 1:
+            raise APIError("No valid saved recording or positive resume position")
+        if row.duration_seconds is not None and pos > row.duration_seconds:
+            raise APIError("Position exceeds recording duration")
+        await self.request("set_object_resume_info", object_id=object_id, pos=str(pos))
+        self.resume_cache[object_id] = (time.monotonic(), pos)
+
+    async def live_channels(self):
+        channels = await self.request("get_channels")
+        # A bounded, short EPG time window rather than one query per channel.
+        now = int(time.time())
+        try:
+            epg = await self.request("search_epg", start_time=str(now - 1), end_time=str(now + 4 * 3600), epg_short="false")
+        except ResponseTooLarge:
+            try:
+                epg = await self.request("search_epg", start_time=str(now - 1), end_time=str(now + 4 * 3600), epg_short="true")
+            except AuthError:
+                raise
+            except APIError:
+                epg = None
+        except AuthError:
+            raise
+        except APIError:
+            epg = None
+        return parse_live_channels(channels, epg, now), epg is not None
 
     async def refresh_epg(self, on_change=None) -> None:
         """Send an explicit EPG refresh request and record the acknowledgement."""

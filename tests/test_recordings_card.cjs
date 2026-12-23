@@ -24,7 +24,8 @@ registry.set('tvmosaic-recordings-card',OldRecordingCard);
 const context={
   HTMLElement:Element,
   customElements:{get:name=>registry.get(name), define:(name,cls)=>registry.set(name,cls)},
-  window:{},
+  window:{location:{origin:'http://homeassistant.local:8123'}},
+  URL, setInterval:()=>1, clearInterval:()=>{}, setTimeout, clearTimeout,
   document:{createElement:name=>registry.has(name)?new (registry.get(name))():new Element(name)}
 };
 vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../custom_components/tvmosaic_monitor/recordings-card.js'),'utf8'),context);
@@ -72,7 +73,7 @@ const css=card.shadowRoot.find(el=>el.tag==='style').textContent;
 assert.ok(css.includes('height:auto;min-height:0;padding:0;border:0'));
 assert.ok(css.includes('td button.row-action{color:var(--error-color,#b3261e);font-weight:700}'));
 assert.ok(css.includes('width:13px;height:13px;min-width:0;min-height:0;padding:0'));
-assert.ok(card.shadowRoot.find(el=>el.textContent==='Karte v0.4.10'));
+assert.ok(card.shadowRoot.find(el=>el.textContent==='Karte v0.5.0'));
 card.rows=[
   {id:'a',title:'Serie',channel:'TV',start:Math.floor(Date.now()/1000)+600,can_cancel:true},
   {id:'b',title:'Film',channel:'TV',start:Math.floor(Date.now()/1000)+1200,can_cancel:true}
@@ -233,5 +234,46 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   assert.equal(filter('active').attributes['aria-pressed'],'false');
   assert.equal(filter('planned').attributes['aria-pressed'],'false');
   assert.equal(unified.shadowRoot.find(el=>el.tag==='tbody').children.length,1);
-  console.log('Recording card: version alias, active mode, multi-selection, keyboard isolation, moved confirmation, safe cancellation, stable search, unified rows, collision-safe selection, programme info, category filters, hidden-selection safety and refresh persistence verified.');
+  const liveCard=new Card();
+  liveCard.setConfig({mode:'live',cellspacing:2});
+  liveCard._hass={states:{}};
+  const playbackCalls=[];
+  liveCard.media=async(action,extra={})=>{
+    playbackCalls.push([action,extra]);
+    if(action==='live')return {epg_available:true,rows:[
+      {id:'ch1',channel_number:1,channel:'Das Erste',title:'Aktuell',start:now-600,end:now+1200,duration_seconds:1800,next_title:'Danach',next_start:now+1200},
+      {id:'ch2',channel:'Gesperrt',title:'Sendung',locked:true}
+    ],server:{free_gib:188.33,used_gib:1577.01,total_gib:1765.34}};
+    if(action==='open')return {session:'scoped',path:'/api/tvmosaic_monitor/playback/token/key',url:'http://192.168.2.50:9270/live'};
+    return {};
+  };
+  await liveCard.load();
+  assert.equal(liveCard.rows.length,2);
+  assert.equal(liveCard.shadowRoot.find(el=>el.attributes['aria-label']==='Alle verfügbaren Aufnahmen dieser Seite auswählen'),undefined);
+  assert.equal(liveCard.shadowRoot.find(el=>el.textContent==='Löschen'),undefined);
+  const liveRows=liveCard.shadowRoot.find(el=>el.tag==='tbody').children;
+  assert.equal(liveRows[1].find(el=>el.textContent==='▶ Live').disabled,true);
+  liveRows[0].find(el=>el.textContent==='▶ Live').dispatch('click');
+  const playerDialog=liveCard.shadowRoot.find(el=>el.className==='player-dialog');playerDialog.isConnected=true;
+  assert.ok(playerDialog.find(el=>el.textContent==='Original (LAN)'));
+  assert.ok(playerDialog.find(el=>el.textContent==='Transcodiert'));
+  assert.equal(playbackCalls.some(r=>r[0]==='open'),false,'Opening dialog does not tune a channel');
+  playerDialog.find(el=>el.attributes['aria-label']==='Wiedergabeziel').value='link';
+  playerDialog.find(el=>el.textContent==='Stream öffnen').dispatch('click');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(playbackCalls.filter(r=>r[0]==='open').length,1);
+  assert.equal(playbackCalls.find(r=>r[0]==='open')[1].kind,'live');
+  assert.equal(playbackCalls.find(r=>r[0]==='open')[1].mode,'native');
+  assert.ok(playerDialog.find(el=>el.textContent==='Direktlink öffnen'));
+  assert.equal(playerDialog.find(el=>el.tag==='video'),undefined,'A link-only target must not launch a second stream');
+  playerDialog.find(el=>el.textContent==='Live-Wiedergabe beenden').dispatch('click');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(playbackCalls.find(r=>r[0]==='close')[1].session,'scoped');
+  unified.serverInfo={version:'8.0.0',free_gib:188.33,used_gib:1577.01,total_gib:1765.34,tuners_in_use:1,tuners_configured:2,tuners_detected:4};
+  unified.progressCache.set('same',{position:1800,at:Date.now()});
+  unified.render();
+  assert.ok(unified.shadowRoot.find(el=>el.className==='server-info').textContent.includes('188,33 GiB'));
+  assert.ok(unified.shadowRoot.find(el=>el.className==='server-info').textContent.includes('Belegt:'));
+  assert.ok(unified.shadowRoot.find(el=>el.className==='progress-text'&&el.textContent==='50%'));
+  console.log('Recording card: version alias, active mode, multi-selection, keyboard isolation, moved confirmation, safe cancellation, stable search, unified rows, collision-safe selection, programme info, category filters, hidden-selection safety refresh persistence, live listing, explicit playback, session release and server header verified.');
 })().catch(err=>{console.error(err);process.exitCode=1});

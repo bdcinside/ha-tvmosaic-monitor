@@ -57,7 +57,7 @@ A sortable Home Assistant flex-table-card example is in `examples/recordings-das
 
 After updating the integration and restarting Home Assistant, register this dashboard resource once under **Settings → Dashboards → Resources → Add resource** (advanced mode may be necessary):
 
-- URL: `/tvmosaic_monitor/recordings-card.js?v=0.4.10`
+- URL: `/tvmosaic_monitor/recordings-card.js?v=0.5.0`
 - Type: JavaScript module
 
 Add a manual dashboard card using [examples/management-dashboard.yaml](examples/management-dashboard.yaml):
@@ -177,3 +177,32 @@ The compact red Abbrechen, Stoppen and Löschen row controls use the existing tw
 ## Version 0.4.10: Recording category filters
 
 Three colour-coded toggle buttons above the unified table independently show or hide running, planned and saved recordings. Their counts reflect the loaded category totals. All three are enabled initially. The filters combine with the search and sorting, remain set during automatic/manual refresh, and only affect the display. Hiding a category clears its selected rows so that a hidden recording cannot remain in a destructive batch. The table YAML is unchanged; update the resource to `/tvmosaic_monitor/recordings-card.js?v=0.4.10` and reload the frontend after updating the integration.
+
+
+## Version 0.5.0: playback and live TV
+
+Update the integration, restart Home Assistant, and replace the existing dashboard module resource with `/tvmosaic_monitor/recordings-card.js?v=0.5.0`. Use the examples below as two separate cards, or in one vertical-stack. Both display the server version, configured/occupied tuners and recording disk free, used and total space in a small header.
+
+```yaml
+type: custom:tvmosaic-recordings-card-v2
+mode: unified
+cellspacing: 2
+grid_options:
+  columns: full
+```
+
+```yaml
+type: custom:tvmosaic-recordings-card-v2
+mode: live
+cellspacing: 2
+grid_options:
+  columns: full
+```
+
+Playback positions are fetched from `get_object_resume_info` in batches of up to 50, with three concurrent requests and a five-minute cache. Only the displayed page is fetched automatically. Sorting the "Gesehen" column loads uncached positions across the list. A missing position is unknown; zero means no stored resume point, not necessarily unwatched. The bar is based on the stored position and programme/recording duration. The browser playback dialog shows actual player time and can explicitly save a valid positive position for a completed recording. It does not silently overwrite Kodi's position. A saved position can be used to seek if the stream supports it.
+
+Open **Play** for an archived/in-progress recording, or **Live** beside a channel. Choose native original quality (recommended for LAN players), or HLS transcoding (480p/720p/1080p). Then choose the dashboard player or direct link. For an optional HA media player (e.g. Kodi), set `player_entity: media_player.YOUR_ENTITY` on either card; this adds a playback target. External position is shown only when the entity reports a matching media URL. Browser playback uses Home Assistant's built-in HLS component if available, or native video support. The direct link remains available for VLC/Kodi if browser decoding or stream support fails. Thumbnails in the Info dialog are loaded only if supplied and supported.
+
+The relay uses unpredictable session-scoped capability URLs created only through the authenticated administrator websocket. Only TV Mosaic-supplied URLs on the configured host and same-origin HLS child links are accepted. It does not follow redirects or accept arbitrary user URLs, does not expose configured credentials, and limits sessions and playlist sizes. Treat playback links as private. A session expires after two minutes without traffic/keepalive (maximum 12 hours). Close the playback dialog to stop the live session; the backend uses its unique client ID exclusively, never a global stop or recording-stop command. Keep the dialog open when watching live in an external player. If the server does not acknowledge the stop, cleanup retries only that client ID. A sudden HA crash may still require resetting a stale stream on TV Mosaic. No recording is cancelled or deleted by playback.
+
+Live TV combines `get_channels` and a bounded `search_epg` window with current / next programme information, playback and programme details. Radio and locked channels are not streamed (locked TV channels are shown with playback disabled). A missing or failed EPG read is explicitly indicated. Stream URLs, actual codec support, seek behaviour, server-side position changes, CORS-free relay and device cleanup still require real validation on TV Mosaic CE 8.0.0 and the installed HA frontend. The software remains an experimental proof of concept; use a test recording and a free tuner first.

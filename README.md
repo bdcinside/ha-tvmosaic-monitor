@@ -2,6 +2,14 @@
 
 TVMosaic server monitoring integration for Home Assistant. Custom integration for TV Mosaic CE. Monitoring is read-only. Explicit EPG refresh and administrator-only, two-stage recording management actions are available; no tuner activation, playback or server configuration changes are performed.
 
+## ⚠️ Experimental software / Proof of Concept
+
+**This project is experimental, provided solely as a proof of concept for evaluation and testing. It is not production-ready or a supported product.** It is distributed under the [MIT License](LICENSE), as is, without any promise or warranty of error-free operation, completeness, availability, compatibility, security, or fitness for a particular purpose.
+
+Use is at your own risk. Incorrect operation, software defects, API changes, or unexpected server behaviour may stop, cancel or permanently delete recordings and cause data loss. Confirm the exact affected recordings, keep independent backups of valuable content and test on disposable recordings before using any management action. The author and copyright holder assume no liability for damage, data loss or misuse to the extent permitted by applicable law. Mandatory statutory liability remains unaffected.
+
+**Deutsch – Experimentelles Projekt / Konzeptnachweis:** Diese Software befindet sich im Versuchsstadium und dient ausschließlich der Erprobung eines technischen Konzepts. Sie wird ohne Zusicherung einer fehlerfreien, vollständigen, sicheren oder für einen bestimmten Zweck geeigneten Funktion bereitgestellt. Die Nutzung erfolgt auf eigenes Risiko. Fehler, Fehlbedienung oder Änderungen der Schnittstelle können insbesondere zum Abbruch, zur Stornierung oder zum unwiderruflichen Verlust von Aufnahmen führen. Wichtige Aufnahmen sind vorab separat zu sichern; Löschfunktionen sollten zunächst nur mit entbehrlichen Testaufnahmen erprobt werden. Soweit gesetzlich zulässig, übernehmen Autor und Rechteinhaber keine Haftung für daraus entstehende Schäden, Datenverluste oder Fehlbedienung. Zwingende gesetzliche Haftung bleibt unberührt. Es gilt die [MIT-Lizenz](LICENSE).
+
 ## Install via Home Assistant Marketplace
 
 1. Open Settings > Marketplace > Add from link.

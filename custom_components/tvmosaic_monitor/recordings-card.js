@@ -97,6 +97,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
     const list=this.element('ul',undefined,'preview');
     rows.forEach(r=>list.append(this.element('li',this.date(r.start)+' · '+r.channel+' · '+r.title+(r.episode_title?' – '+r.episode_title:''))));
     dialog.append(heading,list);
+    if (typed) dialog.append(this.element('p','Experimentelle Software: Fehlbedienung oder Fehler können zum unwiderruflichen Verlust von Aufnahmen führen. Nur auf eigenes Risiko und mit Sicherung wichtiger Aufnahmen verwenden.','notice'));
     let input;
     if (typed) {
       dialog.append(this.element('p','Zur endgültigen Bestätigung „'+typed+'“ eingeben.'));
@@ -151,12 +152,13 @@ class TVMosaicRecordingsCard extends HTMLElement {
       tbody tr:nth-child(even){background:var(--secondary-background-color,#f6f6f6)}
       tbody tr:hover{background:var(--table-row-alternative-background-color,var(--secondary-background-color,#eee))}
       .count,.muted{color:var(--secondary-text-color);font-size:.88rem}.message{white-space:pre-wrap;padding:10px;border-radius:8px;background:var(--secondary-background-color)}
-      .error{color:var(--error-color,#b3261e)} .preview{max-height:40vh;overflow:auto;padding-left:22px}
+      .error{color:var(--error-color,#b3261e)} .notice{font-size:.86rem;color:var(--secondary-text-color);border-inline-start:3px solid var(--warning-color,#e6a23c);padding:7px 10px;margin:6px 0 12px}.preview{max-height:40vh;overflow:auto;padding-left:22px}
       dialog{border:1px solid var(--divider-color,#aaa);border-radius:12px;padding:20px;max-width:min(90vw,540px);color:var(--primary-text-color);background:var(--card-background-color,#fff)}
       dialog::backdrop{background:#0007} input[type=checkbox]{accent-color:var(--primary-color)}
     `;root.append(style);
     const card=this.element('ha-card'); root.append(card);
     card.append(this.element('h2',this.config.title||(this.archive?'TV Mosaic – Gespeicherte Aufnahmen':'TV Mosaic – Geplante Aufnahmen (4 Wochen)')));
+    card.append(this.element('p','Experimenteller Konzeptnachweis · Keine Garantie für Fehlerfreiheit · Nutzung auf eigenes Risiko. Wichtige Aufnahmen vorher sichern.','notice'));
     const toolbar=this.element('div',undefined,'toolbar');
     const search=this.element('input');search.type='search';search.placeholder='Suchen nach Sender, Titel, Jahr …';search.value=this.query;search.disabled=this.busy;
     search.addEventListener('input',()=>{this.query=search.value;this.page=0;this.render();const next=this.shadowRoot.querySelector('input[type=search]');next.focus();next.setSelectionRange?.(next.value.length,next.value.length)});

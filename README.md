@@ -1,6 +1,6 @@
 # TV Mosaic Monitor
 
-TVMosaic server monitoring integration for Home Assistant. Custom integration for TV Mosaic CE. Monitoring is read-only except the explicitly pressed EPG refresh button. No tuner activation, channel playback, recording actions or configuration changes are sent to the server.
+TVMosaic server monitoring integration for Home Assistant. Custom integration for TV Mosaic CE. Monitoring is read-only. Explicit EPG refresh and administrator-only, two-stage recording management actions are available; no tuner activation, playback or server configuration changes are performed.
 
 ## Install via Home Assistant Marketplace
 
@@ -24,11 +24,11 @@ Disabled tuners may not be returned by the API or may appear in an inactive stat
 - **Upcoming recordings 4 weeks** shows the number of timers with a nominal programme start in the next 28 rolling days. Existing entity IDs remain unchanged when updating from 0.2.0. The `recordings` attribute contains the title, channel, start, nominal end, post-roll seconds, calculated recording end, and margin source. Times are Unix seconds; use Home Assistant's local time conversion for display.
 - Individual schedule margins take precedence; if the matched rule has no explicit margin or requests the default, the server's default is used. If the margin cannot be determined, it and the calculated end are unknown rather than guessed. The preview only shows timers actually returned by the TV Mosaic server: no speculative future episodes are generated. A failed timer request returns unknown, not zero.
 - Recording timers, rules and channel names refresh every five minutes; tuner readings still refresh every 30 seconds. The recording window is filtered on every snapshot.
-- **Refresh EPG** is an explicit button; the API may start a scan or fetch, but an accepted request does not mean the scan is complete. There is no automatic EPG refresh and no recording control.
+- **Refresh EPG** is an explicit button; the API may start a scan or fetch, but an accepted request does not mean the scan is complete. There is no automatic EPG refresh. Recording actions are available only in the management card described below.
 
 ## API and tests
 
-Uses the documented DVBLogic XML POST interface at `/mobile/`: `get_server_info`, `get_devices`, `get_device_status`, and optionally `get_recording_settings`, `get_recordings`, `get_schedules`, `get_channels`. The button is the only explicit invocation of `force_epg_update`.
+Uses the documented DVBLogic XML POST interface at `/mobile/`: `get_server_info`, `get_devices`, `get_device_status`, and optionally `get_recording_settings`, `get_recordings`, `get_schedules`, `get_channels`. The button is the only explicit invocation of `force_epg_update`. The management card reads `get_object` and uses `remove_recording`, `remove_object` or `stop_recording` only after explicit confirmation.
 
 References: [TV Mosaic CE server](https://gitlab.com/tvmosaic/server), [TV Mosaic client API documentation](https://www.team-mediaportal.com/wiki/display/MediaPortal2/TVMosaic%2BClient%2BAPI%2BDocumentation).
 
@@ -43,3 +43,30 @@ The EPG request result and observed scan lifecycle are distinct. A successful fo
 The upcoming recordings sensor keeps its existing unique ID and adds programme duration, recording duration including margins, pre-roll, production year, repeat/premiere flag, genre, episode title, season, episode, series-recording flag, HD flag, conflict flag and priority when the API reports them. Missing metadata stays null or unmarked. Production year is not a full production date. A missing repeat flag does not establish a first broadcast.
 
 A sortable Home Assistant flex-table-card example is in `examples/recordings-dashboard.yaml`, and the EPG feedback card is in `examples/epg-dashboard.yaml`. Install the separate flex-table-card dashboard plugin if needed. The example uses entity IDs from the existing German installation; use the actual IDs shown in Home Assistant if they differ.
+
+
+## Version 0.4.0: recording management cards (German)
+
+After updating the integration and restarting Home Assistant, register this dashboard resource once under **Settings → Dashboards → Resources → Add resource** (advanced mode may be necessary):
+
+- URL: `/tvmosaic_monitor/recordings-card.js?v=0.4.0`
+- Type: JavaScript module
+
+Add a manual dashboard card using [examples/management-dashboard.yaml](examples/management-dashboard.yaml):
+
+```yaml
+type: vertical-stack
+cards:
+  - type: custom:tvmosaic-recordings-card
+    mode: planned
+  - type: custom:tvmosaic-recordings-card
+    mode: archive
+```
+
+The planned list shows the next 28 days; the archive uses the date-sorted recorded-TV container and retrieves pages on demand. Both have search, sortable columns, paging and explicit refresh. An optional `entry_id` per card selects the Home Assistant config entry if multiple TV Mosaic servers are configured. The existing flex-table-card remains supported for read-only observation.
+
+The first confirmation displays exact titles and dates; the second requires a typed action word. Both steps are enforced by short-lived, single-use, user- and config-entry-bound server tokens. Only HA administrators can use these commands. The server re-reads current objects before executing and never sends a schedule-removal command. The planned list cancels **one** timer; an active recording can be stopped in the archive, separately from deletion. Deletion is restricted to recorded-TV objects explicitly deletable and in a known non-running state. Multiple rows may be selected across pages and filters; up to 100 deletions per action. Partial failures are reported; no automatic retry. An API acknowledgement is not proof of filesystem deletion; refresh the archive to verify. Use a disposable test recording before operating on valuable recordings.
+
+The production-year parser prefers a specific EPG country/year metadata line (e.g. "Dramedy, USA 2014") over the structured year if both disagree; arbitrary dates in plot text are ignored. Season and episode use explicit structured fields or explicit paired tags in the description, never guessed. No external metadata service is queried. Missing values remain blank.
+
+These management functions have synthetic parser, paging and confirmation tests; real-world server behavior and actual Home Assistant UI operation require validation on TV Mosaic CE 8.0.0.

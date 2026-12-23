@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from dataclasses import asdict, dataclass
 import time
 from xml.etree import ElementTree as ET
@@ -20,10 +21,18 @@ COMMANDS = {
     "get_schedules": "schedules",
     "get_channels": "channels",
     "force_epg_update": None,  # status-only reply
+    "get_object": "object",
+    "remove_recording": None,
+    "remove_object": None,
+    "stop_recording": None,
 }
 REQUEST_ROOTS = {
     "get_schedules": "schedules_request",
     "force_epg_update": "force_epg_update",
+    "get_object": "object_requester",
+    "remove_recording": "remove_recording",
+    "remove_object": "object_remover",
+    "stop_recording": "stop_recording",
 }
 RECORDINGS_REFRESH_SECONDS = 300
 RECORDINGS_HORIZON_DAYS = 28
@@ -138,6 +147,8 @@ class Recording:
     hd: bool | None = None
     conflict: bool | None = None
     priority: int | None = None
+    production_year_source: str | None = None
+    can_cancel: bool = False
 
 
 @dataclass(frozen=True)
@@ -330,6 +341,30 @@ def positive(value: str | None) -> int | None:
     return result if result is not None and result > 0 else None
 
 
+def editorial_metadata(program: ET.Element) -> tuple[int | None, str | None, int | None, int | None]:
+    """Use only explicit editorial date lines, not years in the synopsis."""
+    desc = program.findtext("short_desc") or ""
+    year = positive(program.findtext("year"))
+    if year is not None and not 1000 <= year <= 2100:
+        year = None
+    source = "year" if year else None
+    # Match a standalone EPG country/year line, e.g. "Dramedy, USA 2014".
+    countries = r"(?:USA|US|UK|GB|D|DE|Deutschland|Österreich|A|AT|CH|F|FR|Frankreich|I|IT|Italien|E|ES|Spanien|CAN|CA|Kanada|AU|Australien|Japan|JP|S|SE|Schweden|DK|Dänemark|NO|Norwegen|NL|Niederlande|BE|Belgien|PL|Polen)"
+    pattern = rf"(?:^|[,;]\s*){countries}(?:\s*[/,-]\s*{countries})*\s+((?:18|19|20)\d{{2}})\s*[.]?$"
+    for line in desc.splitlines()[:8]:
+        if match := re.search(pattern, line.strip(), re.IGNORECASE):
+            year, source = int(match.group(1)), "short_desc"
+            break
+    season = positive(program.findtext("season_num"))
+    episode = positive(program.findtext("episode_num"))
+    text = (program.findtext("subname") or "") + "\n" + "\n".join(desc.splitlines()[:5])
+    match = re.search(r"\bStaffel\s*(\d+)\s*[,;:/-]?\s*(?:Folge|Episode)\s*(\d+)\b|\bS(\d+)\s*E(\d+)\b", text, re.IGNORECASE)
+    if match:
+        season = season or positive(match.group(1) or match.group(3))
+        episode = episode or positive(match.group(2) or match.group(4))
+    return year, source, season, episode
+
+
 def margin_for(rule: ET.Element | None, key: str, defaults: ET.Element | None, has_schedule: bool) -> tuple[int | None, str]:
     default = nonnegative(defaults.findtext(f"{key}_margin")) if defaults is not None else None
     if rule is not None:
@@ -399,9 +434,7 @@ def parse_recordings(
             epg_rule = rule.find("by_epg")
             if epg_rule is not None:
                 series = flag(epg_rule, "repeat")
-        year = positive(program.findtext("year"))
-        if year is not None and not 1000 <= year <= 3000:
-            year = None
+        year, year_source, season, episode = editorial_metadata(program)
         end = start + duration
         recording_id = item.findtext("recording_id") or f"{channel_id}:{start}:{title}"
         parsed[recording_id] = Recording(
@@ -416,8 +449,10 @@ def parse_recordings(
             broadcast_type=broadcast_type,
             genre=genre,
             episode_title=program.findtext("subname") or None,
-            season=positive(program.findtext("season_num")),
-            episode=positive(program.findtext("episode_num")),
+            season=season,
+            episode=episode,
+            production_year_source=year_source,
+            can_cancel=bool(item.findtext("recording_id")) and flag(item, "is_active") is not True,
             series_recording=series,
             hd=flag(program, "hdtv"),
             conflict=flag(program, "is_record_conflict"),
@@ -432,10 +467,52 @@ def upcoming_recordings(recordings: tuple[Recording, ...] | None, now: float) ->
     return tuple(r for r in recordings if now <= r.start < now + RECORDINGS_HORIZON_SECONDS)
 
 
+
+@dataclass(frozen=True)
+class ArchivedRecording:
+    id: str
+    title: str
+    channel: str
+    start: int
+    duration_seconds: int | None
+    size: int | None
+    state: int | None
+    can_delete: bool
+    production_year: int | None
+    production_year_source: str | None
+    episode_title: str | None
+    season: int | None
+    episode: int | None
+    genre: str | None
+    broadcast_type: str
+
+
+def parse_archived_recording(item: ET.Element) -> ArchivedRecording:
+    info = item.find("video_info")
+    oid = item.findtext("object_id")
+    if info is None or not oid:
+        raise APIError("Archive item has no valid object ID or metadata")
+    start = positive(info.findtext("start_time"))
+    if start is None:
+        raise APIError("Archive item has no valid start time")
+    state = number(item.findtext("state"))
+    year, source, season, episode = editorial_metadata(info)
+    return ArchivedRecording(
+        oid, info.findtext("name") or "Unknown title",
+        item.findtext("channel_name") or item.findtext("channel_id") or "Unknown channel",
+        start, nonnegative(info.findtext("duration")), nonnegative(item.findtext("size")),
+        state, state in (1, 2, 3) and flag(item, "can_be_deleted") is True,
+        year, source, info.findtext("subname") or None, season, episode,
+        info.findtext("categories") or None,
+        "repeat" if flag(info, "repeat") else "premiere" if flag(info, "premiere") else "unmarked",
+    )
+
+
 class TVMosaicClient:
     def __init__(self, session, host: str, port: int = 9270,
                  username: str = "", password: str = ""):
         self.session = session
+        self.host = host
         self.url = URL.build(scheme="http", host=host, port=port, path="/mobile/")
         self.auth = aiohttp.BasicAuth(username, password) if username else None
         self._recordings: tuple[Recording, ...] | None = None
@@ -470,6 +547,45 @@ class TVMosaicClient:
                 return parse_response(chunks.decode("utf-8-sig"), expected)
         except (aiohttp.ClientError, asyncio.TimeoutError, UnicodeError) as exc:
             raise APIError("Connection or response failed") from exc
+
+    async def list_management_timers(self) -> tuple[Recording, ...]:
+        timers, schedules, channels, settings = await asyncio.gather(
+            self.request("get_recordings"),
+            self._optional_request("get_schedules"),
+            self._optional_request("get_channels"),
+            self._optional_request("get_recording_settings"),
+        )
+        return upcoming_recordings(parse_recordings(timers, schedules, channels, settings), time.time()) or ()
+
+    async def list_archive(self) -> tuple[ArchivedRecording, ...]:
+        """Enumerate the flat date container, keeping only actual recorded TV items."""
+        rows = {}
+        position = 0
+        while True:
+            result = await self.request(
+                "get_object", object_id="F6F08949-2A07-4074-9E9D-423D877270BB",
+                object_type="1", item_type="0", start_position=str(position),
+                requested_count="100", children_request="true", server_address=self.host,
+            )
+            items = result.find("items")
+            if items is None:
+                if result.find("containers/container") is not None:
+                    raise APIError("Archive is not a flat recorded-TV list")
+                break
+            page = items.findall("recorded_tv")
+            if not page:
+                break
+            for item in page:
+                row = parse_archived_recording(item)
+                if row.id in rows:
+                    raise APIError("Archive pagination repeated an ID; refresh before managing recordings")
+                rows[row.id] = row
+            position += len(page)
+            if position > 20000:
+                raise APIError("Archive size exceeds safety limit")
+            if len(page) < 100:
+                break
+        return tuple(sorted(rows.values(), key=lambda row: (row.start, row.id), reverse=True))
 
     async def refresh_epg(self, on_change=None) -> None:
         """Send an explicit EPG refresh request and record the acknowledgement."""

@@ -1,0 +1,109 @@
+"""Management safety contract tests, using synthetic data and no live requests."""
+import asyncio
+from dataclasses import replace
+import importlib.util
+from pathlib import Path
+import sys
+import time
+import types
+import unittest
+
+root = Path(__file__).parents[1] / "custom_components/tvmosaic_monitor"
+package = types.ModuleType("test_tvmosaic")
+package.__path__ = [str(root)]
+sys.modules[package.__name__] = package
+from test_tvmosaic import api, confirmation as cf
+
+
+def item(oid="a", state=3, deletable="true", desc="Dramedy, USA 2014"):
+    return api.parse_xml(f"<recorded_tv><object_id>{oid}</object_id><channel_name>SIXX</channel_name><state>{state}</state><can_be_deleted>{deletable}</can_be_deleted><size>1024</size><video_info><name>Grey's Anatomy</name><start_time>1700000000</start_time><duration>3300</duration><year>2026</year><subname>Weißt du, wer du bist?</subname><short_desc>{desc}</short_desc></video_info></recorded_tv>")
+
+
+class ManagementTest(unittest.TestCase):
+    def test_metadata(self):
+        r = api.parse_archived_recording(item(desc="Weißt du, wer du bist?\nDramedy, USA 2014\nStaffel 10, Folge 17"))
+        self.assertEqual((r.production_year, r.production_year_source, r.season, r.episode), (2014, "short_desc", 10, 17))
+        r = api.parse_archived_recording(item(desc="Im Jahr 2014 trifft sie einen Arzt."))
+        self.assertEqual((r.production_year, r.production_year_source), (2026, "year"))
+
+    def test_archive_permissions(self):
+        self.assertTrue(api.parse_archived_recording(item()).can_delete)
+        for state in (0, 9):
+            self.assertFalse(api.parse_archived_recording(item(state=state)).can_delete)
+        self.assertFalse(api.parse_archived_recording(item(deletable="false")).can_delete)
+
+    def test_real_id_only(self):
+        now = int(time.time())+600
+        def timer(rid):
+            return api.parse_xml(f"<recordings><recording>{rid}<program><name>Show</name><start_time>{now}</start_time><duration>300</duration></program></recording></recordings>")
+        self.assertFalse(api.parse_recordings(timer(""),None,None,None)[0].can_cancel)
+        self.assertTrue(api.parse_recordings(timer("<recording_id>real</recording_id>"),None,None,None)[0].can_cancel)
+        self.assertFalse(api.parse_recordings(timer("<recording_id>real</recording_id><is_active/>"),None,None,None)[0].can_cancel)
+
+    def test_stage_replay_and_account(self):
+        st = cf.ConfirmationStore()
+        fingerprints = (("a",1,"title","sender"),)
+        token = st.issue("user","entry","delete",fingerprints,1)
+        for args in [("other","entry","delete",1),("user","different","delete",1),("user","entry","cancel",1),("user","entry","delete",2)]:
+            with self.assertRaises(api.APIError): st.consume(token,*args)
+        first = st.consume(token,"user","entry","delete",1)
+        with self.assertRaises(api.APIError): st.consume(token,"user","entry","delete",1)
+        final = st.issue("user","entry","delete",first.fingerprints,2)
+        self.assertEqual(st.consume(final,"user","entry","delete",2).fingerprints,fingerprints)
+        with self.assertRaises(api.APIError): st.consume(final,"user","entry","delete",2)
+
+    def test_target_revalidation(self):
+        r = api.parse_archived_recording(item())
+        rows = {"a":r}
+        target = (cf.fingerprint(r),)
+        self.assertEqual(cf.verify_rows(rows,["a"],"delete",target),[r])
+        for modified in (replace(r,title="Different"),replace(r,can_delete=False,state=0)):
+            with self.assertRaises(api.APIError): cf.verify_rows({"a":modified},["a"],"delete",target)
+        for ids in ([],["a","a"],["absent"]):
+            with self.assertRaises(api.APIError): cf.verify_rows(rows,ids,"delete")
+
+    def test_exact_mutation_requests(self):
+        class Reply:
+            status = 200
+            def __init__(self): self.content = self
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): return None
+            async def iter_chunked(self, size): yield b"<response><status_code>0</status_code></response>"
+        class Session:
+            def __init__(self): self.calls = []
+            def post(self, url, **kwargs):
+                data = kwargs["data"]
+                xml = api.parse_xml(data["xml_param"])
+                self.calls.append((data["command"], xml.tag, [(el.tag, el.text) for el in xml]))
+                return Reply()
+        async def run():
+            session = Session()
+            client = api.TVMosaicClient(session, "localhost")
+            await client.request("remove_recording", recording_id="timer")
+            await client.request("remove_object", object_id="file")
+            await client.request("stop_recording", object_id="active-file")
+            with self.assertRaises(api.APIError):
+                await client.request("remove_schedule", schedule_id="series")
+            self.assertEqual(session.calls, [
+                ("remove_recording", "remove_recording", [("recording_id", "timer")]),
+                ("remove_object", "object_remover", [("object_id", "file")]),
+                ("stop_recording", "stop_recording", [("object_id", "active-file")]),
+            ])
+        asyncio.run(run())
+
+    def test_paged_archive(self):
+        class Fake(api.TVMosaicClient):
+            async def request(self, command, **fields):
+                assert command == "get_object"
+                start = int(fields["start_position"])
+                root = api.parse_xml("<object><items/></object>")
+                for i in range(start,min(101,start+100)):
+                    root.find("items").append(item(oid=str(i)))
+                return root
+        result=asyncio.run(Fake(None,"localhost").list_archive())
+        self.assertEqual(len(result),101)
+        self.assertEqual(len({r.id for r in result}),101)
+
+
+if __name__ == "__main__":
+    unittest.main()

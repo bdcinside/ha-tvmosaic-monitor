@@ -1,0 +1,6 @@
+type: vertical-stack
+cards:
+  - type: custom:tvmosaic-recordings-card
+    mode: planned
+  - type: custom:tvmosaic-recordings-card
+    mode: archive

@@ -15,6 +15,7 @@ from homeassistant.helpers.storage import Store
 
 from .api import APIError, AuthError, TVMosaicClient
 from .const import DOMAIN, UPDATE_INTERVAL
+from .management import async_setup_management
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [Platform.SENSOR, Platform.BUTTON]
@@ -54,6 +55,11 @@ class TVMosaicCoordinator(DataUpdateCoordinator):
             raise ConfigEntryAuthFailed(str(exc)) from exc
         except APIError as exc:
             raise UpdateFailed(str(exc)) from exc
+
+
+async def async_setup(hass: HomeAssistant, config: dict) -> bool:
+    await async_setup_management(hass)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

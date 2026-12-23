@@ -49,19 +49,19 @@ columns:
     align: right
     sort_unmodified: true
     modify: "x == null ? '–' : x / 60"
-  - name: Gesamt (min)
-    id: gesamtzeit
-    data: recordings.recording_duration_seconds
-    align: right
-    sort_unmodified: true
-    modify: "x == null ? '–' : Math.round(x / 60)"
-  - name: Aufnahmeende
+  - name: Sendungsende
     id: ende
-    data: recordings.recording_end
+    data: recordings.end
     sort_unmodified: true
     modify: >-
-      x == null ? '–' : new Date(x * 1000).toLocaleString('de-DE',
-      {day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit'})
+      x == null ? '–' : new Date(x * 1000).toLocaleTimeString('de-DE',
+      {hour:'2-digit', minute:'2-digit'})
+  - name: Episodentitel
+    id: episodentitel
+    data: recordings.episode_title
+    sort_unmodified: true
+    modify: >-
+      String(x ?? '–').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   - name: Jahr
     id: jahr
     data: recordings.production_year

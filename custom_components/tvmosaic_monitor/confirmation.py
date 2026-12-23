@@ -1,0 +1,80 @@
+"""Single-use staged recording confirmations and target validation."""
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+import secrets
+import time
+
+from .api import APIError
+
+MAX_BATCH = 100
+TOKEN_TTL = 180
+OPERATIONS = ("cancel", "delete", "stop")
+
+
+@dataclass(frozen=True)
+class Confirmation:
+    user_id: str
+    entry_id: str
+    operation: str
+    fingerprints: tuple[tuple, ...]
+    expires: float
+    stage: int
+
+
+class ConfirmationStore:
+    """Single-use, account/entry-bound tokens, valid for one short-lived stage."""
+    def __init__(self):
+        self.tokens = {}
+        self.lock = asyncio.Lock()
+
+    def issue(self, user_id, entry_id, operation, fingerprints, stage):
+        now = time.monotonic()
+        self.tokens = {k: v for k, v in self.tokens.items() if v.expires > now}
+        if len(self.tokens) >= 100:
+            raise APIError("Too many pending confirmations")
+        token = secrets.token_urlsafe(32)
+        self.tokens[token] = Confirmation(user_id, entry_id, operation, fingerprints, now + TOKEN_TTL, stage)
+        return token
+
+    def consume(self, token, user_id, entry_id, operation, stage):
+        record = self.tokens.get(token)
+        if (record is None or record.expires <= time.monotonic() or record.user_id != user_id
+                or record.entry_id != entry_id or record.operation != operation or record.stage != stage):
+            raise APIError("Confirmation invalid or expired; start again")
+        del self.tokens[token]
+        return record
+
+
+def fingerprint(row):
+    return (row.id, row.start, row.title, row.channel)
+
+
+def allowed(row, operation):
+    if operation == "cancel":
+        return row.can_cancel and row.start > time.time()
+    if operation == "delete":
+        return row.can_delete
+    return row.state == 0
+
+
+async def fresh_rows(client, operation):
+    rows = await (client.list_management_timers() if operation == "cancel" else client.list_archive())
+    return {row.id: row for row in rows}
+
+
+def verify_rows(rows, ids, operation, expected=None):
+    if not ids or len(ids) > MAX_BATCH or len(set(ids)) != len(ids):
+        raise APIError("Select between 1 and 100 distinct recordings")
+    selection = []
+    for rid in ids:
+        row = rows.get(rid)
+        if row is None or not allowed(row, operation):
+            raise APIError("A recording is missing or is no longer eligible; refresh and try again")
+        selection.append(row)
+    if expected is not None and tuple(map(fingerprint, selection)) != expected:
+        raise APIError("A recording changed after confirmation; refresh and try again")
+    return selection
+
+

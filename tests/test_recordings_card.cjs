@@ -22,6 +22,7 @@ const registry=new Map();
 class OldRecordingCard extends Element {}
 registry.set('tvmosaic-recordings-card',OldRecordingCard);
 registry.set('tvmosaic-recordings-card-v2',OldRecordingCard);
+registry.set('tvmosaic-recordings-card-v3',OldRecordingCard);
 const preferences=new Map();
 const context={
   localStorage:{getItem:key=>preferences.get(key)??null,setItem:(key,value)=>preferences.set(key,value)},
@@ -32,7 +33,7 @@ const context={
   document:{createElement:name=>registry.has(name)?new (registry.get(name))():new Element(name)}
 };
 vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../custom_components/tvmosaic_monitor/recordings-card.js'),'utf8'),context);
-const Card=registry.get('tvmosaic-recordings-card-v3');
+const Card=registry.get('tvmosaic-recordings-card-v4');
 assert.notEqual(Card,OldRecordingCard);
 assert.equal(registry.get('tvmosaic-recordings-card'),OldRecordingCard);
 assert.equal(registry.get('tvmosaic-recordings-card-v2'),OldRecordingCard);
@@ -41,8 +42,8 @@ assert.ok(fs.readFileSync(path.join(__dirname,'../custom_components/tvmosaic_mon
 const freshRegistry=new Map();
 const freshContext={...context,window:{...context.window},customElements:{get:name=>freshRegistry.get(name),define:(name,cls)=>freshRegistry.set(name,cls)}};
 vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../custom_components/tvmosaic_monitor/recordings-card.js'),'utf8'),freshContext);
-assert.ok(freshRegistry.get('tvmosaic-recordings-card-v2').prototype instanceof freshRegistry.get('tvmosaic-recordings-card-v3'));
-assert.ok(freshRegistry.get('tvmosaic-recordings-card').prototype instanceof freshRegistry.get('tvmosaic-recordings-card-v3'));
+assert.ok(freshRegistry.get('tvmosaic-recordings-card-v2').prototype instanceof freshRegistry.get('tvmosaic-recordings-card-v4'));
+assert.ok(freshRegistry.get('tvmosaic-recordings-card').prototype instanceof freshRegistry.get('tvmosaic-recordings-card-v4'));
 // Stub full table rendering; test container configuration and actual column definitions.
 const realRender=Card.prototype.render;
 Card.prototype.render=function(){};
@@ -84,7 +85,7 @@ const css=card.shadowRoot.find(el=>el.tag==='style').textContent;
 assert.ok(css.includes('height:auto;min-height:0;padding:0;border:0'));
 assert.ok(css.includes('td button.row-action{color:var(--error-color,#b3261e);font-weight:700}'));
 assert.ok(css.includes('width:13px;height:13px;min-width:0;min-height:0;padding:0'));
-assert.ok(card.shadowRoot.find(el=>el.textContent==='Karte v0.7.1'));
+assert.ok(card.shadowRoot.find(el=>el.textContent==='Karte v0.8.0'));
 card.rows=[
   {id:'a',title:'Serie',channel:'TV',start:Math.floor(Date.now()/1000)+600,can_cancel:true},
   {id:'b',title:'Film',channel:'TV',start:Math.floor(Date.now()/1000)+1200,can_cancel:true}
@@ -410,7 +411,7 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   unified.serverInfo={...unified.serverInfo,free_gib:null};unified.render();
   assert.equal(unified.shadowRoot.find(el=>el.className==='storage-fill'),undefined,'Unknown storage values do not generate a misleading gauge');
   assert.ok(unified.shadowRoot.find(el=>el.tag==='style').textContent.includes('.info-dialog{width:75vw;max-width:75vw'));
-  // The recurring schedule card is strictly read-only, with independent search and sort.
+  // Recurring schedule listing, search and sort are independent of explicit mutations.
   const series=new Card();
   series.setConfig({mode:'series',cellspacing:2,entry_id:'series-server'});
   const seriesCalls=[];
@@ -449,6 +450,77 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   assert.equal(series.filtered()[0].id,'pattern');
   assert.equal(series.filtered().at(-1).id,'time','Unavailable counts sort last');
   assert.equal(seriesCalls.length,1,'Searching, sorting and info are local operations');
+  // The X clears local filter text and restores all rows.
+  const currentSeriesSearch=series.shadowRoot.find(el=>el.attributes.role==='searchbox');
+  currentSeriesSearch.value='grey';currentSeriesSearch.dispatch('input');
+  assert.equal(series.filtered().length,1);
+  series.shadowRoot.find(el=>el.attributes['aria-label']==='Suchbegriff löschen').dispatch('click');
+  assert.equal(series.query,'');assert.equal(series.filtered().length,3);
+  assert.ok(series.shadowRoot.find(el=>el.textContent==='Deaktivieren'));
+  assert.ok(series.shadowRoot.find(el=>el.textContent==='Aktivieren'));
+  const seriesChangeCalls=[];
+  series.guide=async(action,extra)=>{
+    seriesChangeCalls.push([action,extra]);
+    if(action==='series_prepare')return {token:'stage1',rows:[{id:'epg1',title:'Grey’s Anatomy',channel:'sixx'}]};
+    if(action==='series_confirm')return {token:'stage2',confirmation_slot:2};
+    return {acknowledged:true,observed:true};
+  };
+  series.ask=async(title,rows,label,slot)=>slot??1;
+  await series.changeSeries(series.rows.find(r=>r.id==='epg1'));
+  assert.deepEqual(seriesChangeCalls.map(c=>c[0]),['series_prepare','series_confirm','series_execute']);
+  assert.equal(seriesChangeCalls[0][1].expected_active,true);
+  assert.equal(seriesChangeCalls[2][1].confirmation_slot,2);
+  // No EPG request before the minimum and explicit search. Description matches
+  // must not be discarded by the other cards' local title filter.
+  const epg=new Card();epg.setConfig({mode:'epg',cellspacing:2,entry_id:'epg-server'});
+  const guideCalls=[];
+  const match={id:'epg-1',channel_id:'C1',program_id:'P1',title:'Heute im TV',channel:'TV 1',start:now-120,end:now+3600,duration_seconds:3720,series_capable:true,details:{description:'Eine Reise'}};
+  epg._hass={callWS:async msg=>{
+    guideCalls.push(msg);
+    if(msg.action==='search')return {entry_id:'epg-server',rows:[match],limited:false};
+    if(msg.action==='record')return {acknowledged:true};
+    return {};
+  }};
+  await epg.load();
+  assert.equal(guideCalls.length,0);
+  let input=epg.shadowRoot.find(el=>el.attributes.role==='searchbox');
+  input.value='Re';input.dispatch('input');
+  assert.equal(epg.shadowRoot.find(el=>el.textContent==='Suchen').disabled,true);
+  await epg.load();assert.equal(guideCalls.length,0);
+  input=epg.shadowRoot.find(el=>el.attributes.role==='searchbox');
+  input.value='Reise';input.dispatch('input');
+  const scope=epg.shadowRoot.find(el=>el.attributes['aria-label']==='Suchbereich');
+  scope.value='description';scope.dispatch('change');
+  assert.equal(guideCalls.length,0);
+  await epg.load();
+  assert.equal(guideCalls[0].scope,'description');assert.equal(guideCalls[0].query,'Reise');
+  assert.equal(epg.filtered().length,1);
+  assert.ok(epg.shadowRoot.find(el=>el.textContent==='1 EPG-Treffer'));
+  epg.shadowRoot.find(el=>el.textContent==='● Record').dispatch('click');
+  const rec=epg.shadowRoot.find(el=>el.className==='record-dialog');
+  assert.ok(rec.find(el=>el.textContent==='Aufnahme jetzt starten'));
+  assert.equal(rec.find(el=>el.attributes['aria-label']==='Vorlauf in Minuten').value,'3');
+  assert.equal(rec.find(el=>el.attributes['aria-label']==='Nachlauf in Minuten').value,'5');
+  rec.find(el=>el.textContent==='Jetzt aufnehmen').dispatch('click');
+  await new Promise(resolve=>setImmediate(resolve));
+  const recorded=guideCalls.find(c=>c.action==='record');
+  assert.equal(recorded.before,3);assert.equal(recorded.after,5);assert.equal(recorded.series,false);
+  assert.equal(recorded.program_id,'P1');
+  epg.shadowRoot.find(el=>el.textContent==='Serie').dispatch('click');
+  const sd=epg.shadowRoot.find(el=>el.className==='record-dialog');
+  sd.find(el=>el.textContent==='Serie aufnehmen').dispatch('click');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(guideCalls.filter(c=>c.action==='record').at(-1).series,true);
+  epg.shadowRoot.find(el=>el.attributes['aria-label']==='Suchbegriff löschen').dispatch('click');
+  assert.equal(epg.query,'');assert.equal(epg.rows.length,0);
+  assert.equal(epg.shadowRoot.find(el=>el.tag==='tbody'),undefined);
+  // Running programme in Live TV has the same recording dialog, but no
+  // destructive recording selector or accidental archive deletion.
+  const liveRecord=new Card();liveRecord.setConfig({mode:'live'});liveRecord.rows=[{...match,id:'stream-C1'}];liveRecord.render();
+  assert.ok(liveRecord.shadowRoot.find(el=>el.textContent==='● Record'));
+  liveRecord.shadowRoot.find(el=>el.textContent==='● Record').dispatch('click');
+  assert.ok(liveRecord.shadowRoot.find(el=>el.className==='record-dialog'));
+  liveRecord.shadowRoot.find(el=>el.attributes['aria-label']==='Aufnahmedialog schließen').dispatch('click');
   // Completed local recording: pause saves, close sends the last actual position.
   const local=new Card();local.setConfig({mode:'archive',cellspacing:2});local._hass={states:{}};
   const localCalls=[];
@@ -498,5 +570,5 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   assert.equal(remoteCalls.find(c=>c[0]==='cast_control')[1].command,'pause');
   tvDialog.find(el=>el.attributes['aria-label']==='TV-Steuerung schließen').dispatch('click');
   assert.equal(remoteCalls.filter(c=>c[0]==='cast_control').length,1,'Closing remote controls never stops TV');
-  console.log('Native MPEG-TS fallback, automatic resume, persistent cast controls, Unified Live TV, persisted category visibility, collision-safe playback, live failure isolation, and recording card: version alias, active mode, multi-selection, keyboard isolation, moved confirmation, safe cancellation, stable search, unified rows, collision-safe selection, programme info, category filters, hidden-selection safety refresh persistence, live listing, explicit playback, session release server header, storage warning thresholds top-right info closure and simplified playback defaults verified.');
+  console.log('EPG scope, minimum search, clear X, recording margins, instant and series actions, staged rule toggle, Native MPEG-TS fallback, automatic resume, persistent cast controls, Unified Live TV, persisted category visibility, collision-safe playback, live failure isolation, and recording card: version alias, active mode, multi-selection, keyboard isolation, moved confirmation, safe cancellation, stable search, unified rows, collision-safe selection, programme info, category filters, hidden-selection safety refresh persistence, live listing, explicit playback, session release server header, storage warning thresholds top-right info closure and simplified playback defaults verified.');
 })().catch(err=>{console.error(err);process.exitCode=1});

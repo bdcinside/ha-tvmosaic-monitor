@@ -16,6 +16,7 @@ from homeassistant.helpers.storage import Store
 from .api import APIError, AuthError, TVMosaicClient
 from .const import DOMAIN, UPDATE_INTERVAL
 from .management import async_setup_management
+from .guide import GuideManager
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [Platform.SENSOR, Platform.BUTTON]
@@ -28,6 +29,7 @@ class TVMosaicCoordinator(DataUpdateCoordinator):
             update_interval=timedelta(seconds=UPDATE_INTERVAL),
         )
         self.client = client
+        self.guide = GuideManager(client)
         self._epg_store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.epg")
         self._stored_epg = None
 

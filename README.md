@@ -1,6 +1,6 @@
 # TV Mosaic Monitor
 
-TVMosaic server monitoring integration for Home Assistant. Custom integration for TV Mosaic CE. Monitoring is read-only. Explicit EPG refresh, administrator-only two-stage recording management, native and transcoded playback, and Google Cast playback are available. No tuner configuration or server settings are changed.
+TVMosaic server monitoring integration for Home Assistant. Custom integration for TV Mosaic CE. Monitoring is read-only. Explicit EPG refresh, administrator-only two-stage recording management, native and transcoded playback, and Google Cast playback are available. EPG-based recordings can be explicitly scheduled and recurring recording rules can be activated/deactivated. No tuner configuration or global server settings are changed.
 
 ## ⚠️ Experimental software / Proof of Concept
 
@@ -57,13 +57,13 @@ A sortable Home Assistant flex-table-card example is in `examples/recordings-das
 
 After updating the integration and restarting Home Assistant, register this dashboard resource once under **Settings → Dashboards → Resources → Add resource** (advanced mode may be necessary):
 
-- URL: `/tvmosaic_monitor/recordings-card-0.7.1.js`
+- URL: `/tvmosaic_monitor/recordings-card-0.8.0.js`
 - Type: JavaScript module
 
 Add a manual dashboard card using [examples/management-dashboard.yaml](examples/management-dashboard.yaml):
 
 ```yaml
-type: custom:tvmosaic-recordings-card-v3
+type: custom:tvmosaic-recordings-card-v4
 mode: unified
 cellspacing: 2
 grid_options:
@@ -274,3 +274,16 @@ The bundled [mpegts.js 1.8.2 and dependency notices](custom_components/tvmosaic_
 ## Version 0.7.1: bypass stale dashboard card registration
 
 If a card displays an old version after updating the integration, restarting Home Assistant and reloading the browser, the browser may still be loading an older script or retaining an earlier custom-element definition. Version 0.7.1 registers a new explicit resource path, `/tvmosaic_monitor/recordings-card-0.7.1.js`, and the card type `custom:tvmosaic-recordings-card-v3`. Replace the existing resource rather than adding a second parallel resource; use the [updated example](examples/management-dashboard.yaml) for both the unified and series cards. The old resource and element aliases remain available for compatibility if not already registered. Verify the footer says **Karte v0.7.1**. If the new path returns 404, the running integration has not registered the new static resource; inspect Home Assistant's integration logs and installed files. No recording-management or playback behavior is changed in this patch.
+
+
+## Version 0.8.0: EPG search, instant recording and series control
+
+Every local search field has a small clear (×) button. The additional `mode: epg` card starts empty. Enter at least three letters or digits, select **Alles**, **Titel** or **Beschreibung**, and click **Suchen** (or press Enter). Nothing is queried just by opening the card or typing. Search covers running and future TV programmes as far ahead as the server's EPG extends, not a locally generated four-week guide. The server supports title and short-description keyword search (title-only via its documented prefix). Description-only results are filtered against the returned description. The search is case-insensitive, ignores punctuation, and uses the server's phrase search; it does not search unrelated metadata or external databases. Up to 1000 results are shown, 250 if the response-size limit requires a reduced request; potentially incomplete searches show a warning. Refine the phrase for more specific results. Radio and expired programmes are excluded.
+
+The sortable result table shows time, channel, title, episode, production year, season, episode number, duration, genre and recording status as supplied by the server. Programme information is available in the existing Info popup. **Record** opens a dialog with pre-roll 3 minutes and post-roll 5 minutes by default (both independently adjustable from 0 to 120 whole minutes). If TV Mosaic explicitly flags a programme as series-capable, it also offers **Serie** and an optional new-episodes-only checkbox. The series rule is tied to the selected channel and programme, with all days and times, normal priority, and unlimited retention by default. There is no automatic forcing of schedule conflicts. A recent submission and an existing timer/series badge prevent accidental duplicate requests; uncertain submissions are not automatically retried. The same Record dialog is available in Live TV rows that have valid current programme IDs; scheduling a programme already on air requests immediate recording of the remaining broadcast, and cannot recover earlier minutes. Successful API acknowledgement alone is not evidence that a tuner actually started recording. Verify running/planned lists.
+
+Series rules now have **Deaktivieren** and **Aktivieren**. Both require two confirmations (randomized final affirmative button position) with single-use, administrator- and entry-bound tokens. The rule is read again immediately before the update and the known existing settings and targets are preserved. Incomplete/ambiguous rules or rules modified during confirmation are refused rather than guessed. The API's update method does not delete the rule or archived recordings, and the integration does not explicitly stop running recordings when changing a rule. Existing recording behavior when a rule is disabled is controlled by TV Mosaic; review the active list and use the separate Stoppen action if needed. The update acknowledgement is distinguished from observing the intended active state in a fresh read.
+
+The administrator-only guide websocket exposes only bounded EPG queries, validated programme-based schedule creation and confirmed recurring-rule state changes; no schedule-removal command is exposed. Source: [TV Mosaic client API: search_epg, add_schedule and update_schedule](https://www.team-mediaportal.com/wiki/display/MediaPortal2/TVMosaic%2BClient%2BAPI%2BDocumentation).
+
+Install/update and restart HA; replace the dashboard JavaScript resource with `/tvmosaic_monitor/recordings-card-0.8.0.js`. Use `custom:tvmosaic-recordings-card-v4` in the [three-card dashboard example](examples/management-dashboard.yaml) to avoid stale earlier element definitions. Older resource URLs and card aliases are retained for compatibility. The footer should say **Karte v0.8.0**. The adaptive mobile-table idea is intentionally not implemented in this version. The EPG search, scheduling and recurring-rule updates use documented API XML and synthetic tests; they require real validation on TV Mosaic CE 8.0.0, especially immediate recording and series-rule behavior. Test disposable material first.

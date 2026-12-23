@@ -20,6 +20,7 @@ from .const import DOMAIN
 
 from .playback import PlaybackStore, serve_media, cast_cors_headers, PREFIX
 from .cast import CastController
+from .guide import schedule_fingerprint, MAX_MARGIN
 from .confirmation import ConfirmationStore, OPERATIONS, allowed, fingerprint, fresh_rows, verify_rows
 
 
@@ -205,7 +206,7 @@ async def websocket_playback(hass, connection, msg):
 })
 @websocket_api.async_response
 async def websocket_series(hass, connection, msg):
-    """Read-only list of recurring recording rules. No schedule mutations."""
+    """List recurring recording rules; changes use the separate guide command."""
     if not connection.user.is_admin:
         connection.send_error(msg["id"], "unauthorized", "Administrator access required")
         return
@@ -218,6 +219,78 @@ async def websocket_series(hass, connection, msg):
             "timers_available": timers_available,
             "server": server_header(coordinator),
         })
+    except APIError as exc:
+        connection.send_error(msg["id"], "tvmosaic_error", str(exc))
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): f"{DOMAIN}/guide",
+    vol.Required("action"): vol.In(("search", "record", "series_prepare", "series_confirm", "series_execute")),
+    vol.Optional("entry_id"): str,
+    vol.Optional("query"): vol.All(str, vol.Length(min=3, max=128)),
+    vol.Optional("scope"): vol.In(("title", "description", "all")),
+    vol.Optional("channel_id"): vol.All(str, vol.Length(min=1, max=512)),
+    vol.Optional("program_id"): vol.All(str, vol.Length(min=1, max=512)),
+    vol.Optional("start"): vol.All(int, vol.Range(min=1, max=4102444800)),
+    vol.Optional("title"): vol.All(str, vol.Length(min=1, max=1024)),
+    vol.Optional("series", default=False): bool,
+    vol.Optional("new_only", default=False): bool,
+    vol.Optional("before", default=3): vol.All(int, vol.Range(min=0, max=MAX_MARGIN)),
+    vol.Optional("after", default=5): vol.All(int, vol.Range(min=0, max=MAX_MARGIN)),
+    vol.Optional("schedule_id"): vol.All(str, vol.Length(min=1, max=512)),
+    vol.Optional("expected_active"): bool,
+    vol.Optional("token"): vol.All(str, vol.Length(min=1, max=128)),
+    vol.Optional("confirmation_slot"): vol.In((0, 2)),
+})
+@websocket_api.async_response
+async def websocket_guide(hass, connection, msg):
+    """Administrator-only EPG read, scheduling and two-stage series state changes."""
+    if not connection.user.is_admin:
+        connection.send_error(msg["id"], "unauthorized", "Administrator access required")
+        return
+    try:
+        entry = resolve_entry(hass, msg.get("entry_id"))
+        coordinator = entry.runtime_data
+        guide = coordinator.guide
+        store = hass.data[DOMAIN]["confirmations"]
+        user, entry_id = connection.user.id, entry.entry_id
+        action = msg["action"]
+        result = {"entry_id": entry_id}
+        if action == "search":
+            rows, limited = await guide.search(msg.get("query"), msg.get("scope"))
+            result.update(rows=rows, limited=limited, server=server_header(coordinator))
+        elif action == "record":
+            if not all(key in msg for key in ("channel_id", "program_id", "start", "title")):
+                raise APIError("Sendung nicht eindeutig angegeben.")
+            async with store.lock:
+                row = await guide.record(msg["channel_id"], msg["program_id"], msg["start"], msg["title"],
+                                         msg["series"], msg["before"], msg["after"], msg["new_only"])
+            result.update(title=row["title"], acknowledged=True)
+        else:
+            if "expected_active" not in msg:
+                raise APIError("Aktuellen Serienstatus angeben.")
+            expected = msg["expected_active"]
+            operation = "series_pause" if expected else "series_resume"
+            if action == "series_prepare":
+                if not msg.get("schedule_id"):
+                    raise APIError("Serienregel auswählen.")
+                schedule, _, row = await guide.fresh_series(msg["schedule_id"], expected, display=True)
+                # Show server-derived title, not a title supplied by the frontend.
+                row["title"] = row["title"] or row["id"]
+                token = store.issue(user, entry_id, operation,
+                                    ((row["id"], schedule_fingerprint(schedule)),), 1)
+                result.update(token=token, rows=[row])
+            elif action == "series_confirm":
+                record = store.consume(msg.get("token"), user, entry_id, operation, 1)
+                token, slot = store.issue_final(user, entry_id, operation, record.fingerprints)
+                result.update(token=token, confirmation_slot=slot)
+            else:
+                async with store.lock:
+                    record = store.consume(msg.get("token"), user, entry_id, operation, 2, msg.get("confirmation_slot"))
+                    sid, fingerprint = record.fingerprints[0]
+                    observed = await guide.change_series(sid, expected, fingerprint)
+                result.update(acknowledged=True, observed=observed)
+        connection.send_result(msg["id"], result)
     except APIError as exc:
         connection.send_error(msg["id"], "tvmosaic_error", str(exc))
 
@@ -257,11 +330,13 @@ async def async_setup_management(hass):
     await hass.http.async_register_static_paths([
         StaticPathConfig(f"/{DOMAIN}/recordings-card.js", str(Path(__file__).parent / "recordings-card.js"), False),
         StaticPathConfig(f"/{DOMAIN}/recordings-card-0.7.1.js", str(Path(__file__).parent / "recordings-card.js"), False),
+        StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.0.js", str(Path(__file__).parent / "recordings-card.js"), False),
         StaticPathConfig(f"/{DOMAIN}/mpegts-1.8.2.js", str(Path(__file__).parent / "vendor" / "mpegts-1.8.2.js"), True),
     ])
     websocket_api.async_register_command(hass, websocket_manage)
     websocket_api.async_register_command(hass, websocket_playback)
     websocket_api.async_register_command(hass, websocket_series)
+    websocket_api.async_register_command(hass, websocket_guide)
     store = hass.data[DOMAIN]["playback"] = PlaybackStore()
     hass.http.register_view(PlaybackView(store))
 

@@ -25,6 +25,8 @@ COMMANDS = {
     "get_channels": "channels",
     "force_epg_update": None,  # status-only reply
     "get_object": "object",
+    "add_schedule": None,
+    "update_schedule": None,
     "remove_recording": None,
     "remove_object": None,
     "stop_recording": None,
@@ -37,6 +39,8 @@ COMMANDS = {
     "stop_channel": None,
 }
 REQUEST_ROOTS = {
+    "add_schedule": "schedule",
+    "update_schedule": "update_schedule",
     "get_schedules": "schedules_request",
     "force_epg_update": "force_epg_update",
     "get_object": "object_requester",
@@ -764,7 +768,11 @@ def parse_live_channels(channels: ET.Element, epg: ET.Element | None, now: int) 
         year, source, season, episode = editorial_metadata(program) if program is not None else (None, None, None, None)
         episode_title, episode_source = extract_episode_title(program, title) if program is not None else (None, None)
         rows.append({
-            "id": stream_id, "channel": c.findtext("channel_name") or cid,
+            "id": stream_id, "channel_id": cid, "channel": c.findtext("channel_name") or cid,
+            "program_id": program.findtext("program_id") if program is not None else None,
+            "scheduled": flag(program, "is_record") is True if program is not None else False,
+            "series_capable": flag(program, "is_series") is True if program is not None else False,
+            "series_recorded": flag(program, "is_repeat_record") is True if program is not None else False,
             "channel_number": number(c.findtext("channel_number")),
             "title": title or "Kein EPG",
             "start": start, "end": start + duration if start is not None else None,
@@ -815,7 +823,7 @@ class TVMosaicClient:
         try:
             async with self.session.post(
                 self.url, data=params, auth=self.auth,
-                timeout=aiohttp.ClientTimeout(total=30 if command == "get_object" else 20 if command == "force_epg_update" else 8), allow_redirects=False,
+                timeout=aiohttp.ClientTimeout(total=30 if command == "get_object" else 20 if command == "force_epg_update" or (command == "search_epg" and "keywords" in fields) else 8), allow_redirects=False,
             ) as response:
                 if response.status in (401, 403):
                     raise AuthError("HTTP authentication failed")
@@ -824,7 +832,7 @@ class TVMosaicClient:
                 chunks = bytearray()
                 async for chunk in response.content.iter_chunked(65536):
                     chunks.extend(chunk)
-                    if len(chunks) > (MAX_ARCHIVE_RESPONSE if command == "get_object" else MAX_RESPONSE):
+                    if len(chunks) > (MAX_ARCHIVE_RESPONSE if command == "get_object" or (command == "search_epg" and "keywords" in fields) else MAX_RESPONSE):
                         raise ResponseTooLarge("XML response too large")
                 return parse_response(chunks.decode("utf-8-sig"), expected)
         except (aiohttp.ClientError, asyncio.TimeoutError, UnicodeError) as exc:

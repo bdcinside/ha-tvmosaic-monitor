@@ -9,7 +9,7 @@ from homeassistant.components import websocket_api
 from .api import APIError
 from .const import DOMAIN
 
-from .confirmation import ConfirmationStore, OPERATIONS, fingerprint, fresh_rows, verify_rows
+from .confirmation import ConfirmationStore, OPERATIONS, allowed, fingerprint, fresh_rows, verify_rows
 
 
 @websocket_api.websocket_command({
@@ -19,7 +19,7 @@ from .confirmation import ConfirmationStore, OPERATIONS, fingerprint, fresh_rows
     vol.Optional("entry_id"): str,
     vol.Optional("ids"): [vol.All(str, vol.Length(min=1, max=512))],
     vol.Optional("token"): vol.All(str, vol.Length(max=128)),
-    vol.Optional("confirmation_text"): vol.All(str, vol.Length(max=32)),
+    vol.Optional("confirmation_slot"): vol.In((0, 2)),
 })
 @websocket_api.async_response
 async def websocket_manage(hass, connection, msg):
@@ -49,8 +49,8 @@ async def websocket_manage(hass, connection, msg):
             connection.send_result(msg["id"], {"entry_id": entry_id, "rows": [asdict(r) for r in rows.values()]})
             return
         if action == "prepare":
-            if operation in ("cancel", "stop") and len(msg.get("ids", [])) != 1:
-                raise APIError("Cancel or stop exactly one recording")
+            if operation == "stop" and len(msg.get("ids", [])) != 1:
+                raise APIError("Stop exactly one recording")
             rows = await fresh_rows(client, operation)
             selected = verify_rows(rows, msg.get("ids", []), operation)
             token = store.issue(user_id, entry_id, operation, tuple(map(fingerprint, selected)), 1)
@@ -59,21 +59,20 @@ async def websocket_manage(hass, connection, msg):
             return
         if action == "confirm":
             record = store.consume(msg.get("token"), user_id, entry_id, operation, 1)
-            token = store.issue(user_id, entry_id, operation, record.fingerprints, 2)
-            connection.send_result(msg["id"], {"entry_id": entry_id, "token": token})
+            token, slot = store.issue_final(user_id, entry_id, operation, record.fingerprints)
+            connection.send_result(msg["id"], {"entry_id": entry_id, "token": token, "confirmation_slot": slot})
             return
         # The second confirmation is consumed before any awaited I/O. No replay or direct action.
-        word = {"delete": "LÖSCHEN", "stop": "STOPPEN", "cancel": "STORNIEREN"}[operation]
-        if msg.get("confirmation_text", "").strip().upper() != word:
-            raise APIError("Final confirmation word is missing or incorrect")
         async with store.lock:
-            record = store.consume(msg.get("token"), user_id, entry_id, operation, 2)
+            record = store.consume(msg.get("token"), user_id, entry_id, operation, 2, msg.get("confirmation_slot"))
             rows = await fresh_rows(client, operation)
             selected = verify_rows(rows, [fp[0] for fp in record.fingerprints], operation, record.fingerprints)
             results = []
             for row in selected:
                 try:
                     if operation == "cancel":
+                        if not allowed(row, operation):
+                            raise APIError("Recording may already have started; not cancelled")
                         await client.request("remove_recording", recording_id=row.id)
                     elif operation == "stop":
                         await client.request("stop_recording", object_id=row.id)

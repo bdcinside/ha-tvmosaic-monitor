@@ -21,6 +21,7 @@ class Confirmation:
     fingerprints: tuple[tuple, ...]
     expires: float
     stage: int
+    confirmation_slot: int | None = None
 
 
 class ConfirmationStore:
@@ -29,21 +30,30 @@ class ConfirmationStore:
         self.tokens = {}
         self.lock = asyncio.Lock()
 
-    def issue(self, user_id, entry_id, operation, fingerprints, stage):
+    def issue(self, user_id, entry_id, operation, fingerprints, stage, confirmation_slot=None):
+        if stage == 2 and confirmation_slot not in (0, 2):
+            raise APIError("Final confirmation must move away from the first button")
         now = time.monotonic()
         self.tokens = {k: v for k, v in self.tokens.items() if v.expires > now}
         if len(self.tokens) >= 100:
             raise APIError("Too many pending confirmations")
         token = secrets.token_urlsafe(32)
-        self.tokens[token] = Confirmation(user_id, entry_id, operation, fingerprints, now + TOKEN_TTL, stage)
+        self.tokens[token] = Confirmation(user_id, entry_id, operation, fingerprints, now + TOKEN_TTL, stage, confirmation_slot)
         return token
 
-    def consume(self, token, user_id, entry_id, operation, stage):
+    def issue_final(self, user_id, entry_id, operation, fingerprints):
+        # The first-stage Weiter button always occupies slot 1 (middle).
+        slot = secrets.choice((0, 2))
+        return self.issue(user_id, entry_id, operation, fingerprints, 2, slot), slot
+
+    def consume(self, token, user_id, entry_id, operation, stage, confirmation_slot=None):
         record = self.tokens.get(token)
         if (record is None or record.expires <= time.monotonic() or record.user_id != user_id
                 or record.entry_id != entry_id or record.operation != operation or record.stage != stage):
             raise APIError("Confirmation invalid or expired; start again")
         del self.tokens[token]
+        if stage == 2 and (type(confirmation_slot) is not int or confirmation_slot != record.confirmation_slot):
+            raise APIError("Final confirmation button is missing or incorrect; start again")
         return record
 
 
@@ -53,7 +63,8 @@ def fingerprint(row):
 
 def allowed(row, operation):
     if operation == "cancel":
-        return row.can_cancel and row.start > time.time()
+        start = row.recording_start if row.recording_start is not None else row.start
+        return row.can_cancel and start > time.time()
     if operation == "delete":
         return row.can_delete
     return row.state == 0

@@ -48,9 +48,42 @@ class ManagementTest(unittest.TestCase):
             with self.assertRaises(api.APIError): st.consume(token,*args)
         first = st.consume(token,"user","entry","delete",1)
         with self.assertRaises(api.APIError): st.consume(token,"user","entry","delete",1)
-        final = st.issue("user","entry","delete",first.fingerprints,2)
-        self.assertEqual(st.consume(final,"user","entry","delete",2).fingerprints,fingerprints)
-        with self.assertRaises(api.APIError): st.consume(final,"user","entry","delete",2)
+        final, slot = st.issue_final("user","entry","delete",first.fingerprints)
+        self.assertIn(slot,(0,2))
+        self.assertEqual(st.consume(final,"user","entry","delete",2,slot).fingerprints,fingerprints)
+        with self.assertRaises(api.APIError): st.consume(final,"user","entry","delete",2,slot)
+
+    def test_final_confirmation_must_move_and_be_correct(self):
+        st = cf.ConfirmationStore()
+        fingerprints = (("a",1,"title","sender"),)
+        for expected in (0,2):
+            token = st.issue("user","entry","cancel",fingerprints,2,expected)
+            with self.assertRaises(api.APIError):
+                st.consume(token,"user","entry","cancel",2,1)
+            with self.assertRaises(api.APIError):
+                st.consume(token,"user","entry","cancel",2,expected)
+            token = st.issue("user","entry","cancel",fingerprints,2,expected)
+            self.assertEqual(st.consume(token,"user","entry","cancel",2,expected).confirmation_slot,expected)
+        with self.assertRaises(api.APIError):
+            st.issue("user","entry","delete",fingerprints,2,1)
+        token, slot = st.issue_final("user","entry","delete",fingerprints)
+        with self.assertRaises(api.APIError):
+            st.consume(token,"user","entry","delete",2,None)
+
+    def test_bulk_timer_selection_and_pre_roll_guard(self):
+        now=int(time.time())
+        def row(rid):
+            return api.Recording(rid,"Title","TV",now+600,now+1200,0,now+1200,"default",can_cancel=True)
+        a,b=row("a"),row("b")
+        rows={"a":a,"b":b}
+        self.assertEqual(cf.verify_rows(rows,["a","b"],"cancel"),[a,b])
+        with self.assertRaises(api.APIError):
+            cf.verify_rows({"a":a,"b":replace(b,recording_start=now-10)},["a","b"],"cancel")
+        with self.assertRaises(api.APIError):
+            cf.verify_rows({"a":a,"b":replace(b,can_cancel=False)},["a","b"],"cancel")
+        many={str(i):row(str(i)) for i in range(101)}
+        with self.assertRaises(api.APIError):
+            cf.verify_rows(many,list(many),"cancel")
 
     def test_target_revalidation(self):
         r = api.parse_archived_recording(item())

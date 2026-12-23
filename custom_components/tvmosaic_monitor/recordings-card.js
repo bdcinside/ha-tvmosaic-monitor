@@ -69,7 +69,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
     try {
       const result = await this.call('list', this.archive ? 'delete' : 'cancel');
       this.rows = result.rows; this.listError = false;
-      const eligible = new Set(this.rows.filter(r=>r.can_delete).map(r=>r.id));
+      const eligible = new Set(this.rows.filter(r=>this.isSelectable(r)).map(r=>r.id));
       this.selected = new Set([...this.selected].filter(id=>eligible.has(id)));
       this.lastLoaded = new Date();
     } catch (e) {
@@ -128,40 +128,54 @@ class TVMosaicRecordingsCard extends HTMLElement {
         return this.direction*(typeof x==='number' && typeof y==='number' ? x-y : String(x).localeCompare(String(y),'de',{numeric:true,sensitivity:'base'}));
       });
   }
-  async ask(title, rows, label, typed = null) {
+  isSelectable(row) {
+    return this.archive ? row.can_delete === true : row.can_cancel === true && (row.recording_start ?? row.start) > Date.now()/1000;
+  }
+  async ask(title, rows, label, finalSlot = null) {
     const dialog=this.element('dialog'); const heading=this.element('h3',title);
     const list=this.element('ul',undefined,'preview');
     rows.forEach(r=>list.append(this.element('li',this.date(r.start)+' · '+r.channel+' · '+r.title+(r.episode_title?' – '+r.episode_title:''))));
     dialog.append(heading,list);
-    if (typed) dialog.append(this.element('p','Experimentelle Software: Fehlbedienung oder Fehler können zum unwiderruflichen Verlust von Aufnahmen führen. Nur auf eigenes Risiko und mit Sicherung wichtiger Aufnahmen verwenden.','notice'));
-    let input;
-    if (typed) {
-      dialog.append(this.element('p','Zur endgültigen Bestätigung „'+typed+'“ eingeben.'));
-      input=this.element('input'); input.setAttribute('aria-label','Bestätigungswort'); input.autocomplete='off'; this.isolateTextInput(input); dialog.append(input);
+    const isFinal=finalSlot!==null;
+    if(isFinal && finalSlot!==0 && finalSlot!==2) throw new Error('Ungültige Bestätigungsposition');
+    // Identical three-column button grid in both steps. The first affirmative
+    // button is always in the middle; the final one must be left or right.
+    dialog.append(this.element('p',isFinal?
+      'Experimentelle Software: Diese Aktion kann nicht rückgängig gemacht werden. Nur auf eigenes Risiko verwenden.':
+      'Bitte die ausgewählten Termine oder Aufnahmen prüfen.','notice'));
+    const actions=this.element('div',undefined,'confirm-actions');
+    const activeSlot=isFinal?finalSlot:1;
+    let safeButton;
+    for(let slot=0;slot<3;slot++){
+      let button;
+      if(slot===activeSlot){
+        button=this.button(label,()=>dialog.close('ok'),false,isFinal);
+      } else {
+        button=this.button(safeButton?'Zurück':'Abbrechen',()=>dialog.close('cancel'));
+        if(!safeButton) safeButton=button;
+      }
+      actions.append(button);
     }
-    const actions=this.element('div',undefined,'toolbar');
-    const cancel=this.button('Zurück',()=>dialog.close('cancel'));
-    const ok=this.button(label,()=>dialog.close('ok'),!!typed,true);
-    if(input) input.addEventListener('input',()=>{ok.disabled=input.value.trim().toLocaleUpperCase('de-DE')!==typed});
-    actions.append(cancel,ok); dialog.append(actions); this.shadowRoot.append(dialog);
+    dialog.append(actions); this.shadowRoot.append(dialog);
     return new Promise(resolve=>{
-      dialog.addEventListener('close',()=>{const result=dialog.returnValue==='ok'?(typed?input.value.trim():true):false;dialog.remove();resolve(result)},{once:true});
-      dialog.showModal(); cancel.focus();
+      dialog.addEventListener('close',()=>{const result=dialog.returnValue==='ok'?activeSlot:null;dialog.remove();resolve(result)},{once:true});
+      dialog.showModal(); safeButton.focus();
     });
   }
   async perform(operation, ids) {
     if (this.busy || !ids.length || ids.length>100) return;
     this.busy=true; this.message=''; this.error=false; this.render();
-    const verb={cancel:'Aufnahmetermin stornieren',delete:'Aufnahmen unwiderruflich löschen',stop:'Laufende Aufnahme stoppen'}[operation];
+    const verb={cancel:'Aufnahmetermine stornieren',delete:'Aufnahmen unwiderruflich löschen',stop:'Laufende Aufnahme stoppen'}[operation];
     let completed=false;
     try {
       const prepared=await this.call('prepare',operation,{ids});
-      if (!(await this.ask('Bestätigung 1 von 2: '+verb,prepared.rows,'Weiter'))) return;
+      if ((await this.ask('Bestätigung 1 von 2: '+verb,prepared.rows,'Weiter'))!==1) return;
       const confirmed=await this.call('confirm',operation,{token:prepared.token});
-      const word=operation==='delete'?'LÖSCHEN':operation==='stop'?'STOPPEN':'STORNIEREN';
-      const confirmationText=await this.ask('Bestätigung 2 von 2: '+verb,prepared.rows,'Jetzt '+word.toLocaleLowerCase('de-DE'),word);
-      if (!confirmationText) return;
-      const reply=await this.call('execute',operation,{token:confirmed.token,confirmation_text:confirmationText});
+      const label={delete:'Löschen',stop:'Stoppen',cancel:'Stornieren'}[operation];
+      if (confirmed.confirmation_slot!==0 && confirmed.confirmation_slot!==2) throw new Error('Bestätigungsposition fehlt; bitte Dashboard-Ressource und Integration aktualisieren.');
+      const slot=await this.ask('Bestätigung 2 von 2: '+verb,prepared.rows,label,confirmed.confirmation_slot);
+      if (slot===null) return;
+      const reply=await this.call('execute',operation,{token:confirmed.token,confirmation_slot:slot});
       const succeeded=reply.results.filter(r=>r.ok), failed=reply.results.filter(r=>!r.ok);
       for(const row of succeeded) this.selected.delete(row.id);
       this.message=succeeded.length+' erfolgreich vom Server bestätigt'+(failed.length?' · '+failed.length+' nicht bestätigt: '+failed.map(r=>r.title+' ('+r.error+')').join('; '):'');
@@ -189,7 +203,8 @@ class TVMosaicRecordingsCard extends HTMLElement {
       tbody tr:hover{background:var(--table-row-alternative-background-color,var(--secondary-background-color,#eee))}
       .count,.muted{color:var(--secondary-text-color);font-size:.88rem}.message{white-space:pre-wrap;padding:10px;border-radius:8px;background:var(--secondary-background-color)}
       .error{color:var(--error-color,#b3261e)} .notice{font-size:.86rem;color:var(--secondary-text-color);border-inline-start:3px solid var(--warning-color,#e6a23c);padding:7px 10px;margin:6px 0 12px}.preview{max-height:40vh;overflow:auto;padding-left:22px}
-      dialog{border:1px solid var(--divider-color,#aaa);border-radius:12px;padding:20px;max-width:min(90vw,540px);color:var(--primary-text-color);background:var(--card-background-color,#fff)}
+      dialog{border:1px solid var(--divider-color,#aaa);border-radius:12px;padding:20px;width:min(90vw,540px);max-width:90vw;box-sizing:border-box;color:var(--primary-text-color);background:var(--card-background-color,#fff)}
+      .confirm-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:12px}.confirm-actions button{min-width:0;padding:10px 4px;overflow-wrap:anywhere}
       dialog::backdrop{background:#0007} input[type=checkbox]{accent-color:var(--primary-color)}
     `;root.append(style);
     const card=this.element('ha-card'); root.append(card);
@@ -202,11 +217,9 @@ class TVMosaicRecordingsCard extends HTMLElement {
     const results=this.element('div');
     search.addEventListener('input',()=>{this.query=search.value;this.page=0;this.renderResults(results)});
     toolbar.append(search,this.button('Aktualisieren',()=>this.load(),this.busy));
-    if(this.archive) {
-      const count=this.selected.size;
-      toolbar.append(this.button(count+' ausgewählte löschen',()=>this.perform('delete',[...this.selected]),this.busy||!count||count>100,true),
-        this.button('Auswahl aufheben',()=>{this.selected.clear();this.render()},this.busy||!count));
-    }
+    const selectedCount=this.selected.size;
+    toolbar.append(this.button(selectedCount+(this.archive?' ausgewählte löschen':' ausgewählte stornieren'),()=>this.perform(this.archive?'delete':'cancel',[...this.selected]),this.busy||!selectedCount||selectedCount>100,true),
+      this.button('Auswahl aufheben',()=>{this.selected.clear();this.render()},this.busy||!selectedCount));
     card.append(toolbar, results);
     this.renderResults(results);
   }
@@ -217,11 +230,11 @@ class TVMosaicRecordingsCard extends HTMLElement {
     if(this.listError && !this.busy) return;
     const filtered=this.filtered(), limit=50, pages=Math.max(1,Math.ceil(filtered.length/limit)); this.page=Math.min(this.page,pages-1);
     const visible=filtered.slice(this.page*limit,(this.page+1)*limit);
-    const count=this.element('div',this.busy?'TV Mosaic wird abgefragt …':filtered.length+' von '+this.rows.length+' Aufnahmen'+(this.archive?' · '+this.selected.size+' ausgewählt (max. 100 pro Löschvorgang)':''),'count');card.append(count);
+    const count=this.element('div',this.busy?'TV Mosaic wird abgefragt …':filtered.length+' von '+this.rows.length+' Aufnahmen'+' · '+this.selected.size+' ausgewählt (max. 100 pro Vorgang)','count');card.append(count);
     const scroll=this.element('div',undefined,'scroll'), table=this.element('table'), thead=this.element('thead'), hr=this.element('tr'), body=this.element('tbody');
-    if(this.archive){
-      const th=this.element('th'), checkbox=this.element('input');checkbox.type='checkbox';checkbox.setAttribute('aria-label','Alle löschbaren Aufnahmen dieser Seite auswählen');
-      const eligible=visible.filter(r=>r.can_delete);checkbox.checked=eligible.length>0&&eligible.every(r=>this.selected.has(r.id));
+    {
+      const th=this.element('th'), checkbox=this.element('input');checkbox.type='checkbox';checkbox.setAttribute('aria-label','Alle verfügbaren Aufnahmen dieser Seite auswählen');
+      const eligible=visible.filter(r=>this.isSelectable(r));checkbox.checked=eligible.length>0&&eligible.every(r=>this.selected.has(r.id));
       checkbox.disabled=this.busy||!eligible.length;checkbox.addEventListener('change',()=>{eligible.forEach(r=>checkbox.checked?this.selected.add(r.id):this.selected.delete(r.id));this.render()});th.append(checkbox);hr.append(th);
     }
     const cols=this.columns();
@@ -229,14 +242,14 @@ class TVMosaicRecordingsCard extends HTMLElement {
     hr.append(this.element('th','Aktion'));thead.append(hr);table.append(thead);
     for(const r of visible){
       const tr=this.element('tr');
-      if(this.archive){const td=this.element('td'), cb=this.element('input');cb.type='checkbox';cb.checked=this.selected.has(r.id);cb.disabled=this.busy||!r.can_delete;cb.setAttribute('aria-label','Auswählen: '+r.title);cb.addEventListener('change',()=>{cb.checked?this.selected.add(r.id):this.selected.delete(r.id);this.render()});td.append(cb);tr.append(td)}
+      {const td=this.element('td'), cb=this.element('input');cb.type='checkbox';cb.checked=this.selected.has(r.id);cb.disabled=this.busy||!this.isSelectable(r);cb.setAttribute('aria-label','Auswählen: '+r.title);cb.addEventListener('change',()=>{cb.checked?this.selected.add(r.id):this.selected.delete(r.id);this.render()});td.append(cb);tr.append(td)}
       for(const [key,,format] of cols){
         const td=this.element('td',format?format(r[key]):String(r[key]??'–'));
         if(key==='production_year'&&r.production_year_source)td.title=r.production_year_source==='short_desc'?'Produktionsangabe in EPG-Beschreibung':'Strukturiertes Jahresfeld';
         tr.append(td);
       }
       const action=this.element('td');
-      if(!this.archive) action.append(this.button('Stornieren',()=>this.perform('cancel',[r.id]),this.busy||!r.can_cancel,true));
+      if(!this.archive) action.append(this.button('Stornieren',()=>this.perform('cancel',[r.id]),this.busy||!this.isSelectable(r),true));
       else if(r.state===0) action.append(this.button('Stoppen',()=>this.perform('stop',[r.id]),this.busy,true));
       else if(!r.can_delete) action.append(this.element('span','Nicht freigegeben','muted'));
       else action.append(this.button('Löschen',()=>this.perform('delete',[r.id]),this.busy,true));

@@ -56,8 +56,8 @@ Card.prototype.render=realRender;
 const card=new Card();
 card.setConfig({mode:'planned'});
 card.rows=[
-  {id:'a',title:'Serie',channel:'TV',start:1735689600,can_cancel:true},
-  {id:'b',title:'Film',channel:'TV',start:1735776000,can_cancel:true}
+  {id:'a',title:'Serie',channel:'TV',start:Math.floor(Date.now()/1000)+600,can_cancel:true},
+  {id:'b',title:'Film',channel:'TV',start:Math.floor(Date.now()/1000)+1200,can_cancel:true}
 ];
 card.render();
 const search=card.shadowRoot.find(el=>el.tag==='input'&&el.type==='search');
@@ -81,15 +81,49 @@ assert.equal(card.shadowRoot.find(el=>el.tag==='tbody').children.length,0);
 card.listError=true; card.message='Archiv nicht verfügbar'; card.render();
 assert.equal(card.shadowRoot.find(el=>el.tag==='tbody'),undefined,'Failed list must not look like a successful empty archive');
 card.listError=false; card.message=''; card.render();
-const asked=card.ask('Test',[],'Löschen','LÖSCHEN');
-const word=card.shadowRoot.find(el=>el.attributes['aria-label']==='Bestätigungswort');
-checkKeyboardIsolation(word);
-word.value='LÖSCHEN';
-word.dispatch('input');
-const dialog=card.shadowRoot.find(el=>el.tag==='dialog');
-assert.equal(dialog.find(el=>el.tag==='button'&&el.textContent==='Löschen').disabled,false);
-dialog.close('cancel');
-asked.then(result=>{
-  assert.equal(result,false);
-  console.log('Recording card: compact layout, columns, keyboard isolation and stable search input verified.');
-});
+card.query=''; card.render();
+const headerCheck=card.shadowRoot.find(el=>el.attributes['aria-label']==='Alle verfügbaren Aufnahmen dieser Seite auswählen');
+headerCheck.checked=true;headerCheck.dispatch('change');
+assert.equal(card.selected.size,2);
+assert.equal(card.shadowRoot.find(el=>el.tag==='button'&&el.textContent==='2 ausgewählte stornieren').disabled,false);
+const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').children;
+(async()=>{
+  let asked=card.ask('Test',[],'Weiter');
+  let buttons=actionsOf();
+  assert.equal(buttons.length,3);
+  assert.equal(buttons[1].textContent,'Weiter');
+  buttons[1].dispatch('click');
+  assert.equal(await asked,1);
+  for(const slot of [0,2]){
+    asked=card.ask('Test',[],'Löschen',slot);
+    buttons=actionsOf();
+    assert.equal(buttons.length,3);
+    assert.equal(buttons[slot].textContent,'Löschen');
+    assert.notEqual(buttons[1].textContent,'Löschen');
+    buttons[slot].dispatch('click');
+    assert.equal(await asked,slot);
+    asked=card.ask('Test',[],'Löschen',slot);
+    actionsOf()[1].dispatch('click');
+    assert.equal(await asked,null);
+  }
+  // With two distinct timer IDs, the center index is first and index 0 is
+  // a valid final confirmation, despite its falsy JavaScript value.
+  const calls=[];
+  card.call=async(action,operation,extra)=>{
+    calls.push({action,operation,extra});
+    if(action==='prepare')return {token:'a',rows:[]};
+    if(action==='confirm')return {token:'b',confirmation_slot:0};
+    if(action==='execute')return {results:[{id:'a',ok:true},{id:'b',ok:true}]};
+  };
+  card.ask=async(title,rows,label,slot=null)=>slot===null?1:slot;
+  card.load=async()=>{};
+  await card.perform('cancel',['a','b']);
+  assert.deepEqual(calls.map(c=>c.action),['prepare','confirm','execute']);
+  assert.equal(calls[0].extra.ids.length,2);
+  assert.equal(calls[2].extra.confirmation_slot,0);
+  calls.length=0;
+  card.ask=async(title,rows,label,slot=null)=>slot===null?1:null;
+  await card.perform('cancel',['a','b']);
+  assert.deepEqual(calls.map(c=>c.action),['prepare','confirm']);
+  console.log('Recording card: multi-selection, keyboard isolation, moved confirmation, safe cancellation, and stable search verified.');
+})().catch(err=>{console.error(err);process.exitCode=1});

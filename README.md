@@ -57,7 +57,7 @@ A sortable Home Assistant flex-table-card example is in `examples/recordings-das
 
 After updating the integration and restarting Home Assistant, register this dashboard resource once under **Settings → Dashboards → Resources → Add resource** (advanced mode may be necessary):
 
-- URL: `/tvmosaic_monitor/recordings-card.js?v=0.5.0`
+- URL: `/tvmosaic_monitor/recordings-card.js?v=0.5.1`
 - Type: JavaScript module
 
 Add a manual dashboard card using [examples/management-dashboard.yaml](examples/management-dashboard.yaml):
@@ -206,3 +206,8 @@ Open **Play** for an archived/in-progress recording, or **Live** beside a channe
 The relay uses unpredictable session-scoped capability URLs created only through the authenticated administrator websocket. Only TV Mosaic-supplied URLs on the configured host and same-origin HLS child links are accepted. It does not follow redirects or accept arbitrary user URLs, does not expose configured credentials, and limits sessions and playlist sizes. Treat playback links as private. A session expires after two minutes without traffic/keepalive (maximum 12 hours). Close the playback dialog to stop the live session; the backend uses its unique client ID exclusively, never a global stop or recording-stop command. Keep the dialog open when watching live in an external player. If the server does not acknowledge the stop, cleanup retries only that client ID. A sudden HA crash may still require resetting a stale stream on TV Mosaic. No recording is cancelled or deleted by playback.
 
 Live TV combines `get_channels` and a bounded `search_epg` window with current / next programme information, playback and programme details. Radio and locked channels are not streamed (locked TV channels are shown with playback disabled). A missing or failed EPG read is explicitly indicated. Stream URLs, actual codec support, seek behaviour, server-side position changes, CORS-free relay and device cleanup still require real validation on TV Mosaic CE 8.0.0 and the installed HA frontend. The software remains an experimental proof of concept; use a test recording and a free tuner first.
+
+
+## Version 0.5.1: more readable information dialog and compact disk gauge
+
+The programme information dialog uses 75% of the viewport width (94% on narrow phones) and has a sticky close button in its top-right corner. Both tables show a tiny disk-usage bar and used percentage beside the existing free, used and total disk figures. The gauge is blue if the disk is at most 80% used **or** has more than 100 decimal GB free (approximately 93.13 GiB); otherwise it is red. Unknown disk values do not produce a misleading gauge. The existing card YAML and playback functionality are unchanged. Update the frontend module resource to `/tvmosaic_monitor/recordings-card.js?v=0.5.1` after updating and restarting the integration.

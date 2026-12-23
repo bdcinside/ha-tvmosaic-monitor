@@ -73,7 +73,7 @@ const css=card.shadowRoot.find(el=>el.tag==='style').textContent;
 assert.ok(css.includes('height:auto;min-height:0;padding:0;border:0'));
 assert.ok(css.includes('td button.row-action{color:var(--error-color,#b3261e);font-weight:700}'));
 assert.ok(css.includes('width:13px;height:13px;min-width:0;min-height:0;padding:0'));
-assert.ok(card.shadowRoot.find(el=>el.textContent==='Karte v0.5.0'));
+assert.ok(card.shadowRoot.find(el=>el.textContent==='Karte v0.5.1'));
 card.rows=[
   {id:'a',title:'Serie',channel:'TV',start:Math.floor(Date.now()/1000)+600,can_cancel:true},
   {id:'b',title:'Film',channel:'TV',start:Math.floor(Date.now()/1000)+1200,can_cancel:true}
@@ -189,7 +189,8 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   assert.ok(dialog.find(el=>el.textContent==='USA'));
   assert.ok(dialog.find(el=>el.textContent==='ab 6'));
   assert.ok(dialog.find(el=>el.className==='info-description').textContent.includes('Die Beschreibung.'));
-  dialog.find(el=>el.textContent==='Schließen').dispatch('click');
+  assert.ok(dialog.find(el=>el.className==='info-heading').find(el=>el.attributes['aria-label']==='Info schließen'));
+  dialog.find(el=>el.attributes['aria-label']==='Info schließen').dispatch('click');
   assert.equal(unified.infoOpen,false);
   assert.equal(unified.shadowRoot.find(el=>el.className==='info-dialog'),undefined);
   const all=unified.shadowRoot.find(el=>el.attributes['aria-label']==='Alle verfügbaren Aufnahmen dieser Seite auswählen');
@@ -272,8 +273,17 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   unified.serverInfo={version:'8.0.0',free_gib:188.33,used_gib:1577.01,total_gib:1765.34,tuners_in_use:1,tuners_configured:2,tuners_detected:4};
   unified.progressCache.set('same',{position:1800,at:Date.now()});
   unified.render();
-  assert.ok(unified.shadowRoot.find(el=>el.className==='server-info').textContent.includes('188,33 GiB'));
-  assert.ok(unified.shadowRoot.find(el=>el.className==='server-info').textContent.includes('Belegt:'));
+  assert.ok(unified.shadowRoot.find(el=>el.className==='server-summary').textContent.includes('188,33 GiB'));
+  assert.ok(unified.shadowRoot.find(el=>el.className==='server-summary').textContent.includes('Belegt:'));
   assert.ok(unified.shadowRoot.find(el=>el.className==='progress-text'&&el.textContent==='50%'));
-  console.log('Recording card: version alias, active mode, multi-selection, keyboard isolation, moved confirmation, safe cancellation, stable search, unified rows, collision-safe selection, programme info, category filters, hidden-selection safety refresh persistence, live listing, explicit playback, session release and server header verified.');
+  assert.ok(unified.shadowRoot.find(el=>el.className==='storage-mini storage-ok'),'Large disk above 80% remains blue when more than 100 GB is available');
+  assert.equal(unified.shadowRoot.find(el=>el.className==='storage-percent').textContent,'89,3 % belegt');
+  unified.serverInfo={...unified.serverInfo,free_gib:90,used_gib:910,total_gib:1000};unified.render();
+  assert.ok(unified.shadowRoot.find(el=>el.className==='storage-mini storage-warning'),'Over 80% used and below 100 GB free is red');
+  unified.serverInfo={...unified.serverInfo,free_gib:20,used_gib:80,total_gib:100};unified.render();
+  assert.ok(unified.shadowRoot.find(el=>el.className==='storage-mini storage-ok'),'Exactly 80% used remains blue');
+  unified.serverInfo={...unified.serverInfo,free_gib:null};unified.render();
+  assert.equal(unified.shadowRoot.find(el=>el.className==='storage-fill'),undefined,'Unknown storage values do not generate a misleading gauge');
+  assert.ok(unified.shadowRoot.find(el=>el.tag==='style').textContent.includes('.info-dialog{width:75vw;max-width:75vw'));
+  console.log('Recording card: version alias, active mode, multi-selection, keyboard isolation, moved confirmation, safe cancellation, stable search, unified rows, collision-safe selection, programme info, category filters, hidden-selection safety refresh persistence, live listing, explicit playback, session release server header, storage warning thresholds and top-right info closure verified.');
 })().catch(err=>{console.error(err);process.exitCode=1});

@@ -1,5 +1,5 @@
 /* TV Mosaic recording manager, no external scripts or dependencies. */
-const TVMOSAIC_CARD_VERSION = "0.5.0";
+const TVMOSAIC_CARD_VERSION = "0.5.1";
 const TVMOSAIC_CARD_TAG = "tvmosaic-recordings-card-v2";
 class TVMosaicRecordingsCard extends HTMLElement {
   constructor() {
@@ -254,7 +254,24 @@ class TVMosaicRecordingsCard extends HTMLElement {
     const s=this.serverInfo;
     if(!s)return 'Serverinformationen nicht verfügbar';
     const gib=v=>v==null?'–':v.toLocaleString('de-DE',{maximumFractionDigits:2})+' GiB';
-    return 'TV Mosaic '+(s.version??'–')+' · Frei: '+gib(s.free_gib)+' · Belegt: '+gib(s.used_gib)+' · Gesamt: '+gib(s.total_gib)+' · Tuner: '+s.tuners_in_use+'/'+s.tuners_configured+' belegt ('+s.tuners_detected+' erkannt)';
+    return 'TV Mosaic '+(s.version??'–')+' · Frei: '+gib(s.free_gib)+' · Belegt: '+gib(s.used_gib)+' · Gesamt: '+gib(s.total_gib)+' · Tuner: '+(s.tuners_in_use??'–')+'/'+(s.tuners_configured??'–')+' belegt ('+(s.tuners_detected??'–')+' erkannt)';
+  }
+  serverHeader(){
+    const header=this.element('div',undefined,'server-info');
+    header.append(this.element('span',this.serverLine(),'server-summary'));
+    const s=this.serverInfo;
+    if(!s||!Number.isFinite(s.total_gib)||s.total_gib<=0||!Number.isFinite(s.used_gib)||s.used_gib<0||s.used_gib>s.total_gib||!Number.isFinite(s.free_gib)||s.free_gib<0||s.free_gib>s.total_gib)return header;
+    const percent=100*s.used_gib/s.total_gib;
+    // The storage sensor reports GiB; the requested 100 GB threshold is decimal.
+    const safe=percent<=80||s.free_gib*1073741824>100000000000;
+    const value=percent.toLocaleString('de-DE',{minimumFractionDigits:1,maximumFractionDigits:1});
+    const mini=this.element('div',undefined,'storage-mini '+(safe?'storage-ok':'storage-warning'));
+    mini.title='Speicherbelegung: '+value+' %. Blau bis 80 % belegt oder über 100 GB frei, andernfalls rot.';
+    const meter=this.element('div',undefined,'storage-track');
+    meter.setAttribute('role','progressbar');meter.setAttribute('aria-label','Aufnahmespeicher belegt');meter.setAttribute('aria-valuemin','0');meter.setAttribute('aria-valuemax','100');meter.setAttribute('aria-valuenow',String(Math.round(percent*10)/10));
+    const fill=this.element('div',undefined,'storage-fill');fill.style.width=percent+'%';meter.append(fill);
+    mini.append(meter,this.element('span',value+' % belegt','storage-percent'));
+    header.append(mini);return header;
   }
   columns() {
     const minutes = value => value == null ? '–' : Math.round(value/60);
@@ -315,7 +332,10 @@ class TVMosaicRecordingsCard extends HTMLElement {
     this.infoOpen=true;
     const dialog=this.element('dialog',undefined,'info-dialog');
     dialog.setAttribute('aria-label','Sendungsinformationen: '+row.title);
-    dialog.append(this.element('h3',row.title));
+    const heading=this.element('div',undefined,'info-heading');
+    const topClose=this.button('×',()=>dialog.close());
+    topClose.className='info-close';topClose.setAttribute('aria-label','Info schließen');topClose.title='Schließen';
+    heading.append(this.element('h3',row.title),topClose);dialog.append(heading);
     if(row.episode_title) dialog.append(this.element('div',row.episode_title,'episode-title'));
     const facts=this.element('dl',undefined,'info-facts');
     const duration=row.duration_seconds;
@@ -348,7 +368,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
     const close=this.button('Schließen',()=>dialog.close());
     dialog.append(close);this.shadowRoot.append(dialog);
     dialog.addEventListener('close',()=>{this.infoOpen=false;dialog.remove();if(thumbToken)this.media('close',{session:thumbToken}).catch(()=>{})},{once:true});
-    dialog.showModal();close.focus();
+    dialog.showModal();topClose.focus();
   }
   async releasePlayback(){
     const session=this.playSession;
@@ -555,7 +575,13 @@ class TVMosaicRecordingsCard extends HTMLElement {
       button.kind-filter:focus-visible{outline:2px solid currentColor;outline-offset:2px}
       button{cursor:pointer} button:disabled{opacity:.45;cursor:default}
       .danger{color:var(--error-color,#b3261e);border-color:var(--error-color,#b3261e)}
-      .server-info{font-size:.72rem;color:var(--secondary-text-color);line-height:1.2;margin:-7px 0 8px}
+      .server-info{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;font-size:.72rem;color:var(--secondary-text-color);line-height:1.2;margin:-7px 0 8px}
+      .storage-mini{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;font-weight:600}
+      .storage-ok{color:var(--tvmosaic-storage-ok-color,var(--info-color,#1565c0))}
+      .storage-warning{color:var(--tvmosaic-storage-warning-color,var(--error-color,#b3261e))}
+      .storage-track{width:86px;height:7px;background:var(--divider-color,#d6d6d6);border-radius:4px;overflow:hidden}
+      .storage-fill{height:100%;background:currentColor;border-radius:4px}
+      .storage-percent{font-variant-numeric:tabular-nums}
       .progress-wrap{display:flex;align-items:center;gap:4px;white-space:nowrap;min-width:70px}
       .progress-track{height:5px;width:42px;background:var(--divider-color,#ddd);border-radius:3px;overflow:hidden}
       .progress-fill{height:100%;background:var(--success-color,#237a32);border-radius:3px}
@@ -590,18 +616,23 @@ class TVMosaicRecordingsCard extends HTMLElement {
       .error{color:var(--error-color,#b3261e)} .notice{font-size:.86rem;color:var(--secondary-text-color);border-inline-start:3px solid var(--warning-color,#e6a23c);padding:7px 10px;margin:6px 0 12px}.preview{max-height:40vh;overflow:auto;padding-left:22px}
       dialog{border:1px solid var(--divider-color,#aaa);border-radius:12px;padding:20px;width:min(90vw,540px);max-width:90vw;box-sizing:border-box;color:var(--primary-text-color);background:var(--card-background-color,#fff)}
       .confirm-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:12px}.confirm-actions button{min-width:0;padding:10px 4px;overflow-wrap:anywhere}
-      .info-dialog{max-height:85vh;overflow:auto}
-      .info-dialog h3{margin:0 0 8px;font-size:1.2rem}
+      .info-dialog{width:75vw;max-width:75vw;max-height:85vh;overflow:auto}
+      .info-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;position:sticky;top:0;z-index:2;background:var(--card-background-color,#fff);padding:4px 0 8px;margin-bottom:4px}
+      .info-dialog h3{margin:0;font-size:1.2rem;overflow-wrap:anywhere;min-width:0}
+      button.info-close{border:0;padding:0;line-height:1;font-size:1.65rem;min-width:32px;min-height:32px;flex-shrink:0;background:transparent;color:var(--primary-text-color);border-radius:50%}
+      button.info-close:hover{background:var(--secondary-background-color,#eee)}
+      button.info-close:focus-visible{outline:2px solid currentColor;outline-offset:2px}
       .episode-title{font-weight:600;margin-bottom:12px}
       .info-facts{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 16px;margin:12px 0}
       .info-facts dt{color:var(--secondary-text-color)}
       .info-facts dd{margin:0;overflow-wrap:anywhere}
       .info-description{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.45;margin:16px 0}
+      @media(max-width:600px){.info-dialog{width:94vw;max-width:94vw}.info-facts{grid-template-columns: minmax(0,1fr) minmax(0,1.5fr)}}
       dialog::backdrop{background:#0007} input[type=checkbox]{accent-color:var(--primary-color)}
     `;root.append(style);
     const card=this.element('ha-card'); root.append(card);
     card.append(this.element('h2',this.config.title||(this.live?'TV Mosaic – Live-TV':this.unified?'TV Mosaic – Aufnahmen':this.active?'TV Mosaic – Laufende Aufnahmen':this.archive?'TV Mosaic – Gespeicherte Aufnahmen':'TV Mosaic – Geplante Aufnahmen (4 Wochen)')));
-    card.append(this.element('div',this.serverLine(),'server-info'));
+    card.append(this.serverHeader());
     card.append(this.element('p','Experimenteller Konzeptnachweis · Keine Garantie für Fehlerfreiheit · Nutzung auf eigenes Risiko. Wichtige Aufnahmen vorher sichern.','notice'));
     if(this.unified){
       const filters=this.element('div',undefined,'kind-filters');

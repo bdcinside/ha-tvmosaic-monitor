@@ -4,7 +4,12 @@ from __future__ import annotations
 from datetime import timedelta
 import asyncio
 
+from aiohttp import web
 from homeassistant.components.http import HomeAssistantView
+from homeassistant.components.media_player import MediaPlayerEntityFeature
+from homeassistant.core import Context
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.network import get_url, NoURLAvailableError
 from homeassistant.helpers.event import async_track_time_interval
 
 import voluptuous as vol
@@ -13,7 +18,8 @@ from homeassistant.components import websocket_api
 from .api import APIError, public_recording, number
 from .const import DOMAIN
 
-from .playback import PlaybackStore, serve_media, PREFIX
+from .playback import PlaybackStore, serve_media, cast_cors_headers, PREFIX
+from .cast import CastController
 from .confirmation import ConfirmationStore, OPERATIONS, allowed, fingerprint, fresh_rows, verify_rows
 
 
@@ -109,7 +115,7 @@ async def websocket_manage(hass, connection, msg):
 
 @websocket_api.websocket_command({
     vol.Required("type"): f"{DOMAIN}/playback",
-    vol.Required("action"): vol.In(("live", "resume", "capabilities", "open", "close", "keepalive", "save")),
+    vol.Required("action"): vol.In(("live", "resume", "capabilities", "open", "close", "keepalive", "save", "cast_list", "cast_start", "cast_control")),
     vol.Optional("entry_id"): str,
     vol.Optional("ids"): vol.All([vol.All(str, vol.Length(min=1, max=512))], vol.Length(max=50)),
     vol.Optional("kind"): vol.In(("recording", "live", "thumbnail")),
@@ -117,6 +123,12 @@ async def websocket_manage(hass, connection, msg):
     vol.Optional("height", default=720): vol.In((480,720,1080)),
     vol.Optional("session"): vol.All(str, vol.Length(min=1,max=128)),
     vol.Optional("position"): vol.All(int, vol.Range(min=1, max=86400)),
+    vol.Optional("sync", default=False): bool,
+    vol.Optional("resume", default=True): bool,
+    vol.Optional("player"): vol.All(str, vol.Length(min=1,max=255)),
+    vol.Optional("title"): vol.All(str, vol.Length(min=1,max=256)),
+    vol.Optional("command"): vol.In(("play","pause","seek","stop","volume")),
+    vol.Optional("value"): vol.Any(int,float),
 })
 @websocket_api.async_response
 async def websocket_playback(hass, connection, msg):
@@ -148,18 +160,40 @@ async def websocket_playback(hass, connection, msg):
             if len(ids) != 1 or "kind" not in msg or "mode" not in msg:
                 raise APIError("Specify exactly one media item and playback mode")
             result.update(await store.open(client,user,entry.entry_id,msg["kind"],ids[0],msg["mode"],msg["height"]))
+            if msg["sync"] and msg["kind"] == "recording":
+                session = store.owned(result["session"],user,entry.entry_id)
+                await store.enable_resume(session)
+                result.update(store.sync_info(session))
+        elif action == "cast_list":
+            result.update(hass.data[DOMAIN]["cast"].listing(user,entry.entry_id))
+        elif action == "cast_start":
+            ids = msg.get("ids", [])
+            if len(ids) != 1 or msg.get("kind") not in ("live","recording") or not msg.get("player"):
+                raise APIError("Select exactly one recording or channel and one Google-Cast player")
+            result["cast"] = await hass.data[DOMAIN]["cast"].start(
+                client,user,entry.entry_id,msg["player"],msg["kind"],ids[0],
+                msg.get("title","TV Mosaic"),msg["height"],msg["resume"])
+        elif action == "cast_control":
+            result["cast"] = await hass.data[DOMAIN]["cast"].control(
+                user,entry.entry_id,token,msg.get("command"),msg.get("value"))
         elif action == "keepalive":
             store.keepalive(token,user,entry.entry_id)
         elif action == "close":
             async with store.lock:
                 session = store.owned(token,user,entry.entry_id)
+                if session.cast_entity:
+                    raise APIError("Use the TV remote stop control for Google Cast")
+                if "position" in msg and session.sync_enabled:
+                    try:
+                        result["position"] = await store.save_resume(session,msg["position"])
+                    except APIError as exc:
+                        result["sync_message"] = str(exc)
                 await store.close(session)
         elif action == "save":
             session = store.owned(token,user,entry.entry_id)
-            if session.kind != "recording" or "position" not in msg:
-                raise APIError("Only a playing recording may save a position")
-            await client.set_resume_position(session.object_id,msg["position"])
-            result["position"] = msg["position"]
+            if session.kind != "recording" or session.cast_entity or "position" not in msg:
+                raise APIError("Only a local playing recording may save a position")
+            result["position"] = await store.save_resume(session,msg["position"])
         connection.send_result(msg["id"],result)
     except APIError as exc:
         connection.send_error(msg["id"], "tvmosaic_error", str(exc))
@@ -198,8 +232,21 @@ class PlaybackView(HomeAssistantView):
     def __init__(self, store):
         self.store = store
 
+    def register(self,hass,app,router):
+        # The capability endpoint handles its own CORS, including Range preflight.
+        # Avoid registering duplicate OPTIONS routes through HA's global CORS setup.
+        from homeassistant.components.http.view import request_handler_factory
+        return [router.add_route(method,self.url,request_handler_factory(hass,self,handler))
+                for method,handler in (("get",self.get),("options",self.options))]
+
     async def get(self, request, token, key):
         return await serve_media(self.store,request,token,key)
+
+    async def options(self, request, token, key):
+        session, _ = self.store.lookup(token,key)
+        if not session.cast_entity:
+            raise web.HTTPNotFound()
+        return web.Response(status=204, headers=cast_cors_headers(session))
 
 
 async def async_setup_management(hass):
@@ -208,18 +255,42 @@ async def async_setup_management(hass):
 
     hass.data.setdefault(DOMAIN, {})["confirmations"] = ConfirmationStore()
     await hass.http.async_register_static_paths([
-        StaticPathConfig(f"/{DOMAIN}/recordings-card.js", str(Path(__file__).parent / "recordings-card.js"), False)
+        StaticPathConfig(f"/{DOMAIN}/recordings-card.js", str(Path(__file__).parent / "recordings-card.js"), False),
+        StaticPathConfig(f"/{DOMAIN}/mpegts-1.8.2.js", str(Path(__file__).parent / "vendor" / "mpegts-1.8.2.js"), True),
     ])
     websocket_api.async_register_command(hass, websocket_manage)
     websocket_api.async_register_command(hass, websocket_playback)
     websocket_api.async_register_command(hass, websocket_series)
     store = hass.data[DOMAIN]["playback"] = PlaybackStore()
     hass.http.register_view(PlaybackView(store))
+
+    def cast_entities():
+        return {entry.entity_id for entry in er.async_get(hass).entities.values()
+                if entry.platform == "cast" and entry.entity_id.startswith("media_player.") and not entry.disabled_by}
+
+    async def cast_invoke(entity, action, data, user):
+        await hass.services.async_call("media_player",action,{"entity_id":entity,**data},
+                                      blocking=True,context=Context(user_id=user))
+
+    def cast_base_url():
+        try:
+            return get_url(hass, allow_external=False, allow_cloud=False, prefer_external=False)
+        except NoURLAvailableError as exc:
+            raise APIError("Bitte eine interne Home-Assistant-URL für Google Cast konfigurieren.") from exc
+
+    caster = hass.data[DOMAIN]["cast"] = CastController(
+        store,hass.states.get,cast_entities,cast_invoke,cast_base_url,
+        seek_flag=MediaPlayerEntityFeature.SEEK,pause_flag=MediaPlayerEntityFeature.PAUSE,
+        volume_flag=MediaPlayerEntityFeature.VOLUME_SET,stop_flag=MediaPlayerEntityFeature.STOP)
+    async def poll_cast(_now):
+        await caster.poll()
+    async_track_time_interval(hass,poll_cast,timedelta(seconds=5))
     async def reap(_now):
         async with store.lock:
             await store.reap()
     async_track_time_interval(hass, reap, timedelta(seconds=30))
     async def shutdown(_event):
         for entry_id in {s.entry_id for s in store.sessions.values()}:
+            await caster.close_entry(entry_id)
             await store.close_entry(entry_id)
     hass.bus.async_listen_once("homeassistant_stop", shutdown)

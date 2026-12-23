@@ -75,7 +75,7 @@ const css=card.shadowRoot.find(el=>el.tag==='style').textContent;
 assert.ok(css.includes('height:auto;min-height:0;padding:0;border:0'));
 assert.ok(css.includes('td button.row-action{color:var(--error-color,#b3261e);font-weight:700}'));
 assert.ok(css.includes('width:13px;height:13px;min-width:0;min-height:0;padding:0'));
-assert.ok(card.shadowRoot.find(el=>el.textContent==='Karte v0.5.5'));
+assert.ok(card.shadowRoot.find(el=>el.textContent==='Karte v0.7.0'));
 card.rows=[
   {id:'a',title:'Serie',channel:'TV',start:Math.floor(Date.now()/1000)+600,can_cancel:true},
   {id:'b',title:'Film',channel:'TV',start:Math.floor(Date.now()/1000)+1200,can_cancel:true}
@@ -287,6 +287,7 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   mixedInfo.find(el=>el.attributes['aria-label']==='Info schließen').dispatch('click');
   unified.shadowRoot.find(el=>el.className==='kind-live').find(el=>el.textContent==='▶ Live').dispatch('click');
   const mixedDialog=unified.shadowRoot.find(el=>el.className==='player-dialog');mixedDialog.isConnected=true;
+  mixedDialog.find(el=>el.attributes['aria-label']==='Native Wiedergabe').value='link';
   mixedDialog.find(el=>el.textContent==='▶ Nativ / LAN').dispatch('click');
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(mergedCalls.find(c=>c[0]==='open')[1].kind,'live');
@@ -335,7 +336,8 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   const choices=playerDialog.find(el=>el.className==='play-actions');
   assert.ok(choices.find(el=>el.textContent==='▶ Nativ / LAN'));
   assert.ok(choices.find(el=>el.textContent==='▶ Transcodiert / In App'));
-  assert.equal(playerDialog.find(el=>el.attributes['aria-label']==='Native Wiedergabe').value,'link');
+  assert.equal(playerDialog.find(el=>el.attributes['aria-label']==='Native Wiedergabe').value,'browser');
+  playerDialog.find(el=>el.attributes['aria-label']==='Native Wiedergabe').value='link';
   assert.equal(playbackCalls.some(r=>r[0]==='open'),false,'Opening dialog does not tune a channel');
   choices.find(el=>el.textContent==='▶ Nativ / LAN').dispatch('click');
   await new Promise(resolve=>setImmediate(resolve));
@@ -364,11 +366,24 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   // Expert original-in-browser attempt is opt-in and does not request transcoding.
   liveCard.shadowRoot.find(el=>el.textContent==='▶ Live').dispatch('click');
   const nativeDialog=liveCard.shadowRoot.find(el=>el.className==='player-dialog');nativeDialog.isConnected=true;
+  const nativeEvents={};let nativeDestroyed=false;
+  liveCard.nativeLibrary=async()=>({
+    isSupported:()=>true,getFeatureList:()=>({mseLivePlayback:true}),Events:{ERROR:'error',MEDIA_INFO:'media'},
+    createPlayer:source=>{assert.equal(source.type,'mpegts');assert.equal(source.isLive,true);return {
+      on:(event,fn)=>nativeEvents[event]=fn,attachMediaElement:()=>{},load:()=>{},play:()=>Promise.resolve(),
+      unload:()=>{},detachMediaElement:()=>{},destroy:()=>{nativeDestroyed=true}
+    }}
+  });
   nativeDialog.find(el=>el.attributes['aria-label']==='Native Wiedergabe').value='browser';
   nativeDialog.find(el=>el.textContent==='▶ Nativ / LAN').dispatch('click');
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(playbackCalls.filter(r=>r[0]==='open').at(-1)[1].mode,'native');
   assert.ok(nativeDialog.find(el=>el.tag==='video'));
+  nativeEvents.error();
+  await new Promise(resolve=>setImmediate(resolve));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(nativeDestroyed,true);
+  assert.equal(playbackCalls.filter(r=>r[0]==='open').at(-1)[1].mode,'transcoded','Native error triggers HLS fallback');
   nativeDialog.find(el=>el.attributes['aria-label']==='Live-Wiedergabe beenden').dispatch('click');
   await new Promise(resolve=>setImmediate(resolve));
   unified.serverInfo={version:'8.0.0',free_gib:188.33,used_gib:1577.01,total_gib:1765.34,tuners_in_use:1,tuners_configured:2,tuners_detected:4};
@@ -425,5 +440,54 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   assert.equal(series.filtered()[0].id,'pattern');
   assert.equal(series.filtered().at(-1).id,'time','Unavailable counts sort last');
   assert.equal(seriesCalls.length,1,'Searching, sorting and info are local operations');
-  console.log('Unified Live TV, persisted category visibility, collision-safe playback, live failure isolation, and recording card: version alias, active mode, multi-selection, keyboard isolation, moved confirmation, safe cancellation, stable search, unified rows, collision-safe selection, programme info, category filters, hidden-selection safety refresh persistence, live listing, explicit playback, session release server header, storage warning thresholds top-right info closure and simplified playback defaults verified.');
+  // Completed local recording: pause saves, close sends the last actual position.
+  const local=new Card();local.setConfig({mode:'archive',cellspacing:2});local._hass={states:{}};
+  const localCalls=[];
+  local.media=async(action,extra={})=>{
+    localCalls.push([action,extra]);
+    if(action==='open')return {session:'local-sync',path:'/api/tvmosaic_monitor/playback/a/b',url:'http://192.168.2.50/rec',resume_position:0,sync_enabled:true};
+    if(action==='save'||action==='close')return {position:extra.position};
+    return {};
+  };
+  local.hlsComponent=async()=>false;
+  local.showPlayback({id:'complete',state:3,title:'Film',channel:'TV',has_playback:true,duration_seconds:3600});
+  const localDialog=local.shadowRoot.find(el=>el.className==='player-dialog');localDialog.isConnected=true;
+  localDialog.find(el=>el.textContent==='▶ Transcodiert / In App').dispatch('click');
+  await new Promise(resolve=>setImmediate(resolve));
+  const localVideo=localDialog.find(el=>el.tag==='video');
+  localVideo.currentTime=41;localVideo.readyState=3;localVideo.paused=true;localVideo.dispatch('pause');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(localCalls.find(c=>c[0]==='open')[1].sync,true);
+  assert.equal(localCalls.find(c=>c[0]==='save')[1].position,41);
+  localVideo.currentTime=53;
+  localDialog.find(el=>el.attributes['aria-label']==='Wiedergabe schließen').dispatch('click');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(localCalls.find(c=>c[0]==='close')[1].position,53);
+  // Start cast via server-managed websocket; browser never opens a local stream.
+  const remote=new Card();remote.setConfig({mode:'unified'});remote._hass={states:{}};
+  const remoteCalls=[];
+  remote.media=async(action,extra={})=>{
+    remoteCalls.push([action,extra]);
+    if(action==='cast_list')return {players:[{entity_id:'media_player.tv',name:'Wohnzimmer',state:'idle',busy:false}],sessions:[{session:'cast-token',entity_id:'media_player.tv',title:'Film',kind:'recording',state:'playing',position:50,duration:3600,can_seek:true,can_pause:true,can_volume:true,volume:.5,sync_enabled:true,saved_position:45}]};
+    return {};
+  };
+  remote.showPlayback({id:'film',kind:'archive',state:3,title:'Film',channel:'TV',duration_seconds:3600});
+  const remoteDialog=remote.shadowRoot.find(el=>el.className==='player-dialog');remoteDialog.isConnected=true;
+  remoteDialog.find(el=>el.textContent==='▣ Auf Fernseher').dispatch('click');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(remoteDialog.find(el=>el.attributes['aria-label']==='Google-Cast-Gerät').value,'media_player.tv');
+  remoteDialog.find(el=>el.textContent==='Start').dispatch('click');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(remoteCalls.find(c=>c[0]==='cast_start')[1].player,'media_player.tv');
+  assert.equal(remoteCalls.some(c=>c[0]==='open'||c[0]==='close'),false,'Cast ownership must not depend on the browser modal');
+  remote.showCastControls();
+  await new Promise(resolve=>setImmediate(resolve));
+  const tvDialog=remote.shadowRoot.find(el=>el.className==='player-dialog');
+  assert.ok(tvDialog.find(el=>el.textContent==='■ TV-Wiedergabe stoppen'));
+  tvDialog.find(el=>el.textContent==='Ⅱ Pause').dispatch('click');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(remoteCalls.find(c=>c[0]==='cast_control')[1].command,'pause');
+  tvDialog.find(el=>el.attributes['aria-label']==='TV-Steuerung schließen').dispatch('click');
+  assert.equal(remoteCalls.filter(c=>c[0]==='cast_control').length,1,'Closing remote controls never stops TV');
+  console.log('Native MPEG-TS fallback, automatic resume, persistent cast controls, Unified Live TV, persisted category visibility, collision-safe playback, live failure isolation, and recording card: version alias, active mode, multi-selection, keyboard isolation, moved confirmation, safe cancellation, stable search, unified rows, collision-safe selection, programme info, category filters, hidden-selection safety refresh persistence, live listing, explicit playback, session release server header, storage warning thresholds top-right info closure and simplified playback defaults verified.');
 })().catch(err=>{console.error(err);process.exitCode=1});

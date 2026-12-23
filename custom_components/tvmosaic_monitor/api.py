@@ -910,12 +910,12 @@ class TVMosaicClient:
         self.resume_cache = {key: value for key, value in self.resume_cache.items() if key in rows}
         return tuple(sorted(rows.values(), key=lambda row: (row.start, row.id), reverse=True))
 
-    async def resume_position(self, object_id: str) -> int | None:
+    async def resume_position(self, object_id: str, *, fresh: bool = False) -> int | None:
         if object_id not in self.archive_items:
             raise APIError("Recording not found in current archive")
         cached = self.resume_cache.get(object_id)
         now = time.monotonic()
-        if cached and now - cached[0] < 300:
+        if not fresh and cached and now - cached[0] < 300:
             return cached[1]
         async with self.resume_lock:
             try:

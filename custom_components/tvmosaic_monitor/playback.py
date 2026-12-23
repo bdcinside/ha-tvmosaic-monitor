@@ -61,6 +61,10 @@ class Session:
     reverse: dict = field(default_factory=dict)
     closed: bool = False
     readers: int = 0
+    cast_entity: str | None = None
+    sync_enabled: bool = False
+    sync_baseline: int | None = None
+    sync_message: str | None = None
 
     def __post_init__(self):
         self.origin = self.root.origin()
@@ -100,6 +104,8 @@ class PlaybackStore:
     def __init__(self):
         self.sessions: dict[str, Session] = {}
         self.lock = asyncio.Lock()
+        self.resume_lock = asyncio.Lock()
+        self.resume_owners: dict[tuple[str, str], str] = {}
 
     async def open(self, client, user, entry, kind, object_id, mode, height=720):
         async with self.lock:
@@ -174,9 +180,71 @@ class PlaybackStore:
     def keepalive(self, token, user, entry):
         self.owned(token,user,entry).touched = time.monotonic()
 
+    def _resume_key(self, session):
+        return (session.entry_id, session.object_id)
+
+    async def enable_resume(self, session):
+        """One writer per recording; obtain a fresh baseline from TV Mosaic."""
+        if session.kind != "recording":
+            return
+        row = session.client.archive_items.get(session.object_id)
+        if row is None or row.state not in (2, 3):
+            return
+        async with self.resume_lock:
+            key = self._resume_key(session)
+            try:
+                baseline = await session.client.resume_position(session.object_id, fresh=True)
+            except APIError:
+                baseline = None
+            if session.closed or self.sessions.get(session.token) is not session:
+                return
+            session.sync_baseline = baseline
+            owner = self.resume_owners.get(key)
+            if owner and owner != session.token:
+                session.sync_message = "Eine andere Wiedergabesitzung speichert bereits die Position."
+            elif baseline is None:
+                session.sync_message = "Gespeicherte Position nicht ermittelbar; automatische Speicherung aus."
+            else:
+                self.resume_owners[key] = session.token
+                session.sync_enabled = True
+
+    async def save_resume(self, session, position):
+        """Don't overwrite changes made by Kodi or another tracked session."""
+        async with self.resume_lock:
+            key = self._resume_key(session)
+            if (session.closed or not session.sync_enabled or
+                    self.resume_owners.get(key) != session.token):
+                raise APIError(session.sync_message or "Positionssynchronisation nicht aktiv")
+            if type(position) is not int or not 1 <= position <= 86400:
+                raise APIError("Invalid playback position")
+            if position == session.sync_baseline:
+                return position
+            current = await session.client.resume_position(session.object_id, fresh=True)
+            if current is None:
+                raise APIError("Serverposition nicht ermittelbar; nichts überschrieben")
+            if current != session.sync_baseline:
+                session.sync_enabled = False
+                session.sync_message = "Die Position wurde anderweitig verändert; automatische Speicherung beendet."
+                self.resume_owners.pop(key, None)
+                raise APIError(session.sync_message)
+            await session.client.set_resume_position(session.object_id, position)
+            session.sync_baseline = position
+            return position
+
+    def sync_info(self, session):
+        return {"sync_enabled": session.sync_enabled,
+                "resume_position": session.sync_baseline,
+                "sync_message": session.sync_message}
+
     async def close(self, session):
         # Revoke the relay first; allow periodic cleanup to retry only our unique live client.
-        session.closed = True
+        # Serialize closure with ongoing resume writes. Never leave a stale owner.
+        async with self.resume_lock:
+            session.closed = True
+            key = self._resume_key(session)
+            if self.resume_owners.get(key) == session.token:
+                self.resume_owners.pop(key, None)
+            session.sync_enabled = False
         if session.client_id:
             try:
                 await session.client.request("stop_channel", client_id=session.client_id)
@@ -213,6 +281,16 @@ class PlaybackStore:
         return session, session.links[key]
 
 
+def cast_cors_headers(session):
+    if not session.cast_entity:
+        return {}
+    return {"Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Methods": "GET, OPTIONS",
+            "Access-Control-Allow-Headers": "Range, Content-Type",
+            "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges",
+            "Access-Control-Max-Age": "300"}
+
+
 async def serve_media(store, request, token, key):
     """Bearer capability is limited to this session and registered same-origin resources."""
     session, upstream = store.lookup(token, key)
@@ -235,7 +313,7 @@ async def serve_media(store, request, token, key):
                 raise web.HTTPBadGateway(text="TV Mosaic media unavailable")
             mime = response.headers.get("Content-Type","application/octet-stream").split(";")[0].lower()
             common = {"Cache-Control":"no-store", "X-Content-Type-Options":"nosniff",
-                      "Content-Security-Policy":"sandbox; default-src 'none'", "Referrer-Policy":"no-referrer"}
+                      "Content-Security-Policy":"sandbox; default-src 'none'", "Referrer-Policy":"no-referrer", **cast_cors_headers(session)}
             # Some servers return a playlist as octet-stream. Sniff only a tiny prefix.
             prefix = await response.content.read(4096)
             playlist = (session.mode == "transcoded" and

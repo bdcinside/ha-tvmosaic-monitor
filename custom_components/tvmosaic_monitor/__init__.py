@@ -78,6 +78,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     store = hass.data.get(DOMAIN, {}).get("playback")
+    caster = hass.data.get(DOMAIN, {}).get("cast")
+    if caster:
+        await caster.close_entry(entry.entry_id)
     if store:
         await store.close_entry(entry.entry_id)
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)

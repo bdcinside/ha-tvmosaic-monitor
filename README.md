@@ -1,6 +1,6 @@
 # TV Mosaic Monitor
 
-TVMosaic server monitoring integration for Home Assistant. Custom integration for TV Mosaic CE. Monitoring is read-only. Explicit EPG refresh and administrator-only, two-stage recording management actions are available; no tuner activation, playback or server configuration changes are performed.
+TVMosaic server monitoring integration for Home Assistant. Custom integration for TV Mosaic CE. Monitoring is read-only. Explicit EPG refresh, administrator-only two-stage recording management, native and transcoded playback, and Google Cast playback are available. No tuner configuration or server settings are changed.
 
 ## ⚠️ Experimental software / Proof of Concept
 
@@ -57,7 +57,7 @@ A sortable Home Assistant flex-table-card example is in `examples/recordings-das
 
 After updating the integration and restarting Home Assistant, register this dashboard resource once under **Settings → Dashboards → Resources → Add resource** (advanced mode may be necessary):
 
-- URL: `/tvmosaic_monitor/recordings-card.js?v=0.5.5`
+- URL: `/tvmosaic_monitor/recordings-card.js?v=0.7.0`
 - Type: JavaScript module
 
 Add a manual dashboard card using [examples/management-dashboard.yaml](examples/management-dashboard.yaml):
@@ -252,3 +252,20 @@ grid_options:
 ```
 
 The series card supports search, sorting, paging, manual refresh and a five-minute automatic refresh while visible and idle. The administrator-only `tvmosaic_monitor/series` websocket is read-only. Adding, editing, disabling, deleting and otherwise changing a schedule are deliberately not implemented. Existing recording-management and playback behavior is unchanged. Set the dashboard JavaScript resource to `/tvmosaic_monitor/recordings-card.js?v=0.5.5` after updating and restarting the integration. Real TV Mosaic CE 8.0.0 response details still require user validation.
+
+
+## Version 0.7.0: embedded native playback, automatic resume and Chromecast
+
+The playback dialog offers three explicit choices:
+
+- **Nativ / LAN** attempts to play the original MPEG-TS stream inside Home Assistant without server transcoding. The locally shipped mpegts.js transmuxer repackages the data for browser Media Source Extensions; decoding still depends on the device's supported codecs. On an unsupported format or startup failure the player attempts server-transcoded HLS. External VLC/Kodi links remain available in advanced options.
+- **Transcodiert / In App** requests HLS transcoding on TV Mosaic (720p by default, with 480p/1080p options). Home Assistant relays the stream; it does not encode the video.
+- **Auf Fernseher** sends transcoded HLS to a selected device already configured in Home Assistant's Google Cast integration. No separate custom Cast application is required. The TV must be able to reach the Home Assistant internal URL; use a reachable IP address or resolvable hostname, not localhost or a .local name. Configure it under Settings > System > Network if necessary. Keep this integration on a trusted network; the short-lived relay URL is a private capability.
+
+For completed recordings, the embedded player reads the server resume position and attempts to seek there if requested. While playback is active, it saves the position approximately every 30 seconds, on pause/seek and when the dialog is closed. Automatic saving requires a usable recording timeline and a confirmed resume seek. A position changed by another player is detected and automatic saving stops rather than blindly overwriting it. The upstream API does not provide atomic compare-and-swap, so this protection is best effort. A force-closed app may lose the last interval. Direct external playback links cannot reliably report position back. Live TV and unfinished recordings do not write resume positions.
+
+Cast sessions are owned by the integration, not the phone's browser. Closing the frontend or the remote dialog leaves the TV playing. Reopen **TV-Wiedergabe** in the unified table to see and control your active sessions (pause/resume, seek where available, volume, stop playback). When the receiver reports a confirmed recording playback position, the backend saves it automatically; missing or uncertain positions are not guessed. The integration does not take over a busy receiver or control a different stream started on it. The stop button stops only the managed playback, not any recording. Sessions expire after a maximum of 12 hours and do not survive a Home Assistant restart.
+
+The existing unified and series card YAML remains unchanged. Update the integration, restart Home Assistant and change the module resource to `/tvmosaic_monitor/recordings-card.js?v=0.7.0`. The native loader, HLS fallback, synchronization safeguards and Cast session lifecycle have synthetic tests. Actual browser codec compatibility, seeking, resume write-back and Cast streaming still require validation on a real TV Mosaic/HA installation and receiver. Begin with a disposable recording and, for Live TV, an available tuner.
+
+The bundled [mpegts.js 1.8.2 and dependency notices](custom_components/tvmosaic_monitor/vendor/README.md) are distributed under their respective upstream licences. No CDN, codec binaries or new transcoder are included.

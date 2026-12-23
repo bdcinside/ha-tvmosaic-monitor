@@ -1,5 +1,6 @@
 /* TV Mosaic recording manager, no external scripts or dependencies. */
-const TVMOSAIC_CARD_VERSION = "0.5.5";
+const TVMOSAIC_CARD_VERSION = "0.7.0";
+let TVMOSAIC_MPEGTS_PROMISE;
 const TVMOSAIC_CARD_TAG = "tvmosaic-recordings-card-v2";
 const TVMOSAIC_KINDS = ['active','planned','archive','live'];
 class TVMosaicRecordingsCard extends HTMLElement {
@@ -63,7 +64,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
     }
   }
   connectedCallback() { this.init(); this.startPolling(); }
-  disconnectedCallback() { this.stopPolling(); if(this.playerDialog?.open)this.playerDialog.close();this.releasePlayback(); }
+  disconnectedCallback() { this.stopPolling(); if(this.castDialog?.open)this.castDialog.close();if(this.playerDialog?.open)this.playerDialog.close();this.releasePlayback(); }
   stopPolling() {
     if(this.pollTimer!=null){clearInterval(this.pollTimer);this.pollTimer=null;}
   }
@@ -500,6 +501,10 @@ class TVMosaicRecordingsCard extends HTMLElement {
     dialog.showModal();topClose.focus();
   }
   async releasePlayback(){
+    if(this.localPlaybackCleanup){
+      const cleanup=this.localPlaybackCleanup;this.localPlaybackCleanup=null;
+      return cleanup();
+    }
     const session=this.playSession;
     this.playSession=null;
     if(this.playTimer!=null){clearInterval(this.playTimer);this.playTimer=null;}
@@ -519,139 +524,305 @@ class TVMosaicRecordingsCard extends HTMLElement {
     }catch(e){}
     return !!customElements.get('ha-hls-player');
   }
+  async nativeLibrary(){
+    if(!TVMOSAIC_MPEGTS_PROMISE){
+      TVMOSAIC_MPEGTS_PROMISE=new Promise((resolve,reject)=>{
+        const script=document.createElement('script');
+        script.src='/tvmosaic_monitor/mpegts-1.8.2.js';
+        script.async=true;
+        const timer=setTimeout(()=>{script.remove();reject(new Error('Native Player konnte nicht geladen werden'))},12000);
+        script.onload=()=>{clearTimeout(timer);const library=window.mpegts;if(library?.createPlayer)resolve(library);else reject(new Error('Native Player nicht verfügbar'))};
+        script.onerror=()=>{clearTimeout(timer);script.remove();reject(new Error('Native Player nicht verfügbar'))};
+        document.head.append(script);
+      }).catch(e=>{TVMOSAIC_MPEGTS_PROMISE=null;throw e});
+    }
+    return TVMOSAIC_MPEGTS_PROMISE;
+  }
   showPlayback(row){
-    if(this.infoOpen||this.busy||this.kindOf(row)==='planned'||row.locked)return;
-    const isLive=this.kindOf(row)==='live';
+    if(this.infoOpen||this.busy||!['active','archive','live'].includes(this.kindOf(row))||row.locked)return;
+    const isLive=this.kindOf(row)==='live', syncable=!isLive&&[2,3].includes(row.state);
     this.infoOpen=true;
     const dialog=this.element('dialog',undefined,'player-dialog');this.playerDialog=dialog;
     dialog.setAttribute('aria-label','Wiedergabe: '+row.title);
-    const heading=this.element('div',undefined,'info-heading');
-    const close=this.button('×',()=>dialog.close());
+    const heading=this.element('div',undefined,'info-heading'), close=this.button('×',()=>dialog.close());
     close.className='info-close';close.setAttribute('aria-label',isLive?'Live-Wiedergabe beenden':'Wiedergabe schließen');close.title='Schließen';
-    const title=this.element('div');title.append(this.element('h3',row.title),this.element('div',row.channel,'muted'));
-    heading.append(title,close);dialog.append(heading);
-    const advanced=this.element('details',undefined,'play-advanced');advanced.open=false;
-    advanced.append(this.element('summary','Weitere Optionen'));
-    const controls=this.element('div',undefined,'play-controls');
-    const quality=this.element('select');quality.setAttribute('aria-label','Transcoding-Auflösung');
+    const title=this.element('div');title.append(this.element('h3',row.title),this.element('div',row.channel,'muted'));heading.append(title,close);dialog.append(heading);
+    const advanced=this.element('details',undefined,'play-advanced');advanced.append(this.element('summary','Weitere Optionen'));advanced.open=false;
+    const controls=this.element('div',undefined,'play-controls'), quality=this.element('select');
+    quality.setAttribute('aria-label','Transcoding-Auflösung');
     for(const value of [480,720,1080]){const opt=this.element('option',value+'p');opt.value=String(value);quality.append(opt)}
     quality.value='720';
-    let closed=false, pending=false, mediaElement=null, playback=null, tick=null, seekDone=false;
-    const saved=this.playbackSeconds(row);
-    const resume=this.element('input');resume.type='checkbox';resume.checked=!isLive&&saved>0;resume.disabled=isLive||!(saved>0);
-    const resumeLabel=this.element('label');resumeLabel.append(resume,this.element('span','In-App fortsetzen bei '+this.timeLabel(saved)));if(isLive||!(saved>0))resumeLabel.hidden=true;
-    const notice=this.element('div',undefined,'muted');
-    const state=this.element('div',undefined,'player-status');
-    const mediaBox=this.element('div',undefined,'media-box');
-    const linkBox=this.element('div',undefined,'toolbar');
-    const pos=this.element('div',undefined,'muted');
-    const positionRow=this.element('div',undefined,'player-position');positionRow.append(pos);
-    const actions=this.element('div',undefined,'play-actions');
     const target=this.element('select');target.setAttribute('aria-label','Native Wiedergabe');
     const player=this.config.player_entity;
-    for(const [value,label] of [['link','Direktlink (VLC / Kodi)'],['browser','Original im Browser versuchen'],...(player&&this._hass?.states?.[player]?[['player','An Kodi / Player senden']]:[])]){
-      const option=this.element('option',label);option.value=value;target.append(option)
+    for(const [value,label] of [['browser','Direkt in Home Assistant'],['link','Direktlink (VLC / Kodi)'],...(player&&this._hass?.states?.[player]?[['player','An Kodi / Player senden']]:[])]){
+      const opt=this.element('option',label);opt.value=value;target.append(opt);
     }
-    target.value='link';
-    const qualityLabel=this.element('label');qualityLabel.append(this.element('span','In-App-Auflösung'),quality);
-    const targetLabel=this.element('label');targetLabel.append(this.element('span','Nativ / LAN'),target);
-    controls.append(qualityLabel,targetLabel);advanced.append(controls,notice,linkBox);
-    const startPlayback=async(mode)=>{
-      if(pending||playback||closed)return;
-      const destination=mode==='transcoded'?'browser':target.value;
-      pending=true;native.disabled=true;transcoded.disabled=true;quality.disabled=true;target.disabled=true;state.textContent='Stream wird angefordert …';
-      try{
-        const result=await this.media('open',{kind:isLive?'live':'recording',mode,ids:[row.id],height:Number(quality.value)});
-        if(closed||!dialog.isConnected){await this.media('close',{session:result.session}).catch(()=>{});return}
-        playback=result;this.playSession=result.session;
-        actions.hidden=true; resumeLabel.hidden=true; controls.hidden=true; advanced.hidden=false;
-        state.textContent='';
-        const relay=new URL(result.path,window.location.origin).href;
-        const direct=this.element('a','Direktlink öffnen','direct-link');direct.href=result.url;direct.target='_blank';direct.rel='noopener noreferrer';
-        linkBox.append(direct,this.button('Link kopieren',async()=>{
-          try{await navigator.clipboard.writeText(result.url);state.textContent='Direktlink kopiert.'}
-          catch(e){state.textContent='Kopieren nicht möglich. Direktlink per Rechtsklick kopieren.'}
-        }));
-        if(destination==='player'&&player){
-          try{await this._hass.callService('media_player','play_media',{entity_id:player,media_content_id:result.url,media_content_type:'video'});state.textContent='Wiedergabe an den ausgewählten Player gesendet.'+(isLive?' Dialog während des Live-Streams offen lassen.':'')}
-          catch(e){state.textContent='Player-Anfrage fehlgeschlagen: '+(e.message||e)}
-        }else if(destination==='browser'){
-          if(mode==='transcoded'&&await this.hlsComponent()){
-            if(closed||!dialog.isConnected)return;
-            mediaElement=this.element('ha-hls-player');mediaElement.url=relay;mediaElement.controls=true;mediaElement.playsInline=true;mediaElement.autoPlay=true;mediaElement.aspectRatio=16/9;
-          }else{
-            if(closed||!dialog.isConnected)return;
-            mediaElement=this.element('video');mediaElement.src=relay;mediaElement.controls=true;mediaElement.playsInline=true;mediaElement.autoplay=true;
-            mediaElement.addEventListener('error',()=>{state.textContent='Wiedergabe nicht unterstützt. Direktlink oder Kodi/VLC verwenden.';advanced.open=true});
-          }
-          mediaBox.append(mediaElement);
-        }else{
-          advanced.open=true;state.textContent='Originalstream: Link für VLC / Kodi bereit.'+(isLive?' Dialog während der Live-Wiedergabe offen lassen.':'');
+    target.value='browser';
+    const qualityLabel=this.element('label');qualityLabel.append(this.element('span','Transcoding'),quality);
+    const targetLabel=this.element('label');targetLabel.append(this.element('span','Nativ / LAN'),target);controls.append(qualityLabel,targetLabel);
+    const saved=this.playbackSeconds(row),resume=this.element('input');resume.type='checkbox';resume.checked=syncable;
+    const resumeLabel=this.element('label');resumeLabel.append(resume,this.element('span',saved>0?'Fortsetzen bei '+this.timeLabel(saved):'Gespeicherte Position fortsetzen'));resumeLabel.hidden=!syncable;
+    const notice=this.element('div',undefined,'muted'),state=this.element('div',undefined,'player-status'),mediaBox=this.element('div',undefined,'media-box'),linkBox=this.element('div',undefined,'toolbar');
+    const pos=this.element('div',undefined,'muted'), syncState=this.element('div',undefined,'muted'),positionRow=this.element('div',undefined,'player-position');positionRow.append(pos,syncState);
+    const actions=this.element('div',undefined,'play-actions'),castPicker=this.element('div',undefined,'play-controls');
+    const castTarget=this.element('select');castTarget.setAttribute('aria-label','Google-Cast-Gerät');castPicker.hidden=true;
+    let closed=false,pending=false,run=null,fallbackUsed=false,showRemoteAfter=false;
+    const cleanup=async()=>{closed=true;if(run)await dispose(run,true);this.playSession=null};
+    this.localPlaybackCleanup=cleanup;
+    const alive=()=>!closed&&dialog.isConnected;
+    const video=r=>r?.mediaElement?.videoElement||r?.mediaElement?.shadowRoot?.querySelector('video')||(r?.mediaElement?.tagName==='VIDEO'||r?.mediaElement?.tag==='video'?r.mediaElement:null);
+    const confirmedPosition=r=>{
+      const v=video(r);
+      if(!r?.sync||!r.positionReady||!v||v.seeking||v.readyState<2||!Number.isFinite(v.currentTime)||v.currentTime<1)return null;
+      const n=Math.floor(v.currentTime);
+      return n<=86400&&(!row.duration_seconds||n<=row.duration_seconds)?n:null;
+    };
+    const remember=n=>{
+      if(!Number.isFinite(n))return;
+      this.progressCache.set(row.id,{position:n,at:Date.now()});this.updateProgressCells();
+    };
+    const persist=async(r,force=false)=>{
+      if(!r||r.disposing||r.saving)return;
+      const n=confirmedPosition(r);
+      if(n==null||n===r.lastSaved||(!force&&Date.now()-r.lastSaveAt<30000))return;
+      r.lastSaveAt=Date.now();
+      r.saving=(async()=>{
+        try{const response=await this.media('save',{session:r.result.session,position:n});r.lastSaved=response.position;remember(response.position);if(alive())syncState.textContent='Position gespeichert · '+this.timeLabel(response.position)}
+        catch(e){if(alive())syncState.textContent='Position nicht gespeichert: '+(e.message||e);if(/anderweitig|nicht aktiv|andere Wiedergabe/i.test(e.message||''))r.sync=false}
+      })();
+      try{await r.saving}finally{r.saving=null}
+    };
+    const dispose=(r,save)=>{
+      if(r.closePromise)return r.closePromise;
+      const n=save?confirmedPosition(r):null;
+      r.disposing=true;clearInterval(r.tick);clearTimeout(r.startup);
+      r.closePromise=(async()=>{
+        if(r.saving)await r.saving;
+        for(const method of ['unload','detachMediaElement','destroy']){
+          try{r.engine?.[method]?.()}catch(e){}
         }
-        if(closed||!dialog.isConnected)return;
-        const video=()=>mediaElement?.videoElement||mediaElement?.shadowRoot?.querySelector('video')||(mediaElement?.tagName==='VIDEO'?mediaElement:null);
-        const update=()=>{
-          const v=video();
-          if(v&&!seekDone&&v.readyState>0&&resume.checked&&!isLive&&saved>0){
-            try{if(v.seekable?.length&&v.seekable.end(v.seekable.length-1)>=saved){v.currentTime=saved;seekDone=true}}catch(e){}
-          }
-          if(v&&Number.isFinite(v.currentTime)){
-            pos.textContent='Abspielposition: '+this.timeLabel(v.currentTime)+(Number.isFinite(v.duration)?' / '+this.timeLabel(v.duration):'');
-            if(save)save.disabled=!(v.currentTime>=1);
-          }else if(player){
-            const entity=this._hass?.states?.[player], a=entity?.attributes;
-            if(a&&(a.media_content_id===result.url||a.media_content_id===relay)&&Number.isFinite(a.media_position)){
-              const elapsed=entity.state==='playing'?Math.max(0,(Date.now()-Date.parse(a.media_position_updated_at))/1000):0;
-              const value=a.media_position+(Number.isFinite(elapsed)?elapsed:0);
-              pos.textContent='Player-Position: '+this.timeLabel(Number.isFinite(a.media_duration)?Math.min(value,a.media_duration):value);
-            }
-          }
-        };
-        let save=null;
-        if(destination==='browser'&&!isLive&&[2,3].includes(row.state)){
-          save=this.button('Position speichern',async()=>{
-            const v=video();if(!v||!Number.isFinite(v.currentTime)||v.currentTime<1)return;
-            try{const response=await this.media('save',{session:result.session,position:Math.floor(v.currentTime)});this.progressCache.set(row.id,{position:response.position,at:Date.now()});this.updateProgressCells();state.textContent='Wiedergabeposition auf TV Mosaic gespeichert.'}
-            catch(e){state.textContent='Position nicht gespeichert: '+(e.message||e)}
-          },true);
-          save.className='position-save';positionRow.append(save);
-        }
-        tick=setInterval(update,1000);this.playPositionTimer=tick;
-        this.playTimer=setInterval(()=>{this.media('keepalive',{session:result.session}).catch(()=>{state.textContent='Stream-Sitzung nicht mehr erreichbar.'})},30000);
-        update();
-      }catch(e){
-        state.textContent='Wiedergabe konnte nicht gestartet werden: '+(e.message||e);
-        if(playback){await this.releasePlayback();playback=null;mediaBox.replaceChildren();linkBox.replaceChildren()}
-        actions.hidden=false;controls.hidden=false;native.disabled=false;transcoded.disabled=false;quality.disabled=false;target.disabled=false;resumeLabel.hidden=isLive||!(saved>0);advanced.open=true;
+        try{const v=video(r);v?.pause?.();v?.removeAttribute?.('src');v?.load?.()}catch(e){}
+        if(this.playSession===r.result.session)this.playSession=null;
+        if(run===r)run=null;
+        mediaBox.replaceChildren();linkBox.replaceChildren();
+        try{const reply=await this.media('close',{session:r.result.session,...(n!=null&&r.sync&&n!==r.lastSaved?{position:n}:{})});
+          if(Number.isFinite(reply.position))remember(reply.position);
+          if(reply.sync_message&&alive())syncState.textContent=reply.sync_message;
+        }catch(e){if(alive())state.textContent='Stream-Ende nicht bestätigt; Server räumt inaktive Sitzungen auf.'}
+      })();
+      return r.closePromise;
+    };
+    const liveProgress=()=>{
+      if(isLive&&row.start&&row.end)pos.textContent='Live-TV · '+this.date(row.start,true)+' – '+this.date(row.end,true);
+    };
+    const update=r=>{
+      if(!alive()||r.disposing||run!==r)return;
+      const v=video(r);
+      if(v&&v!==r.boundVideo){
+        r.boundVideo=v;
+        v.addEventListener('pause',()=>{if(!r.disposing)persist(r,true)});
+        v.addEventListener('seeked',()=>{if(!r.disposing)update(r);if(r.positionReady)persist(r,true)});
+        v.addEventListener('playing',()=>{r.started=true;clearTimeout(r.startup);if(alive()&&r.mode==='native')state.textContent='Nativ · Originalqualität'});
+        v.addEventListener('error',()=>{if(r.mode==='native')fallback(r,'Codec oder Dateiformat nicht unterstützt');else if(alive())state.textContent='In-App-Wiedergabe fehlgeschlagen. Direktlink unter Weitere Optionen.'});
       }
+      if(v&&v.readyState>=2){
+        if(!v.paused&&!v.seeking&&v.currentTime>0){r.started=true;clearTimeout(r.startup)}
+        if(!r.timelineChecked&&v.seekable?.length){
+          r.timelineChecked=true;
+          // A sliding HLS window can start at an unrelated offset. Do not store
+          // an apparently absolute resume point unless its origin is plausible.
+          if(syncable&&v.seekable.start(0)>5&&!r.seekRequested){
+            r.sync=false;syncState.textContent='Zeitachse beginnt nicht am Aufnahmeanfang; Positionssync aus.'
+          }
+        }
+        if(r.seekTarget!=null&&!r.positionReady){
+          if(!v.seeking&&Math.abs(v.currentTime-r.seekTarget)<=3&&r.seekRequested){r.positionReady=true;r.seekTarget=null}
+          else if(!r.seekRequested&&v.seekable?.length&&v.seekable.end(v.seekable.length-1)>=r.seekTarget){
+            try{v.currentTime=r.seekTarget;r.seekRequested=true}catch(e){}
+          }
+          if(!r.positionReady&&Date.now()-r.openedAt>20000)syncState.textContent='Fortsetzen nicht bestätigt; bisherige Position bleibt erhalten.';
+        }
+        if(!isLive&&Number.isFinite(v.currentTime)){
+          pos.textContent='Abspielposition: '+this.timeLabel(v.currentTime)+(Number.isFinite(v.duration)?' / '+this.timeLabel(v.duration):'');
+          if(r.positionReady&&r.started)persist(r);
+        }else liveProgress();
+      }else if(target.value==='player'&&player&&r.mode==='native'){
+        const entity=this._hass?.states?.[player],a=entity?.attributes;
+        if(a&&a.media_content_id===r.result.url&&Number.isFinite(a.media_position))pos.textContent='Player-Position: '+this.timeLabel(a.media_position);
+      }
+    };
+    const fallback=async(r,reason)=>{
+      if(!alive()||run!==r||r.disposing||fallbackUsed)return;
+      fallbackUsed=true;
+      const v=video(r),at=r.positionReady&&r.started&&Number.isFinite(v?.currentTime)&&v.currentTime>=1?Math.floor(v.currentTime):null;
+      pending=true;state.textContent='Nativ nicht möglich – wechsle zu Transcoding …';
+      try{await dispose(r,true);if(alive())await openMode('transcoded','browser',at,reason)}
+      catch(e){if(alive())await fail(e)}
       finally{pending=false}
     };
-    const native=this.button('▶ Nativ / LAN',()=>startPlayback('native'));
-    native.className='play-primary play-native';
-    const transcoded=this.button('▶ Transcodiert / In App',()=>startPlayback('transcoded'));
-    transcoded.className='play-primary';
-    const nativeChoice=this.element('div',undefined,'play-choice');
-    const nativeHint=this.element('div','Originalqualität · VLC / Kodi','muted');
-    nativeChoice.append(native,nativeHint);
-    target.addEventListener('change',()=>{
-      nativeHint.textContent=target.value==='browser'?'Originalqualität · Browser-Test':target.value==='player'?'Originalqualität · Kodi / Player':'Originalqualität · VLC / Kodi';
-    });
-    const appChoice=this.element('div',undefined,'play-choice');
-    appChoice.append(transcoded,this.element('div','Direkt in Home Assistant','muted'));
-    actions.append(nativeChoice,appChoice);
-    dialog.append(actions,resumeLabel,state,mediaBox,positionRow,advanced);
+    const openMode=async(mode,destination,overrideSeek=null,reason='')=>{
+      const result=await this.media('open',{kind:isLive?'live':'recording',mode,ids:[row.id],height:Number(quality.value),sync:syncable&&destination==='browser'});
+      if(!alive()){await this.media('close',{session:result.session}).catch(()=>{});return}
+      const desired=destination==='browser'&&syncable?(overrideSeek??(resume.checked?(result.resume_position??saved):null)):null;
+      const r={result,mode,destination,openedAt:Date.now(),sync:!!result.sync_enabled,lastSaved:result.resume_position,lastSaveAt:Date.now(),
+        seekTarget:desired>0?desired:null,positionReady:!(desired>0),seekRequested:false,started:false};
+      run=r;this.playSession=result.session;actions.hidden=true;controls.hidden=true;castPicker.hidden=true;resumeLabel.hidden=true;
+      state.textContent=mode==='transcoded'?(reason?'Transcodiert · '+reason:'Transcodiert · '+quality.value+'p'):'Nativ · Originalqualität';
+      syncState.textContent=r.sync?'Automatische Positionsspeicherung aktiv':(result.sync_message||'');
+      const relay=new URL(result.path,window.location.origin).href;
+      const direct=this.element('a','Direktlink öffnen','direct-link');direct.href=result.url;direct.target='_blank';direct.rel='noopener noreferrer';
+      linkBox.append(direct,this.button('Link kopieren',async()=>{try{await navigator.clipboard.writeText(result.url)}catch(e){state.textContent='Kopieren nicht möglich.'}}));
+      if(destination==='link'){
+        advanced.open=true;state.textContent='Originalstream: Link für VLC / Kodi bereit.'+(isLive?' Dialog während der Live-Wiedergabe offen lassen.':'');
+      }else if(destination==='player'&&player){
+        await this._hass.callService('media_player','play_media',{entity_id:player,media_content_id:result.url,media_content_type:'video'});
+        state.textContent='Wiedergabe an Player gesendet.'+(isLive?' Dialog während des Live-Streams offen lassen.':'');
+      }else if(mode==='native'){
+        try{
+          const library=await this.nativeLibrary();
+          if(!alive()||run!==r)return;
+          if(!library.isSupported()||(isLive&&!library.getFeatureList().mseLivePlayback))throw new Error('Browser unterstützt keine native TS-Wiedergabe');
+          const v=this.element('video');v.controls=true;v.playsInline=true;v.autoplay=true;r.mediaElement=v;mediaBox.append(v);
+          const engine=library.createPlayer({type:'mpegts',url:relay,isLive:isLive||row.state===0,...(!isLive&&row.duration_seconds>0?{duration:row.duration_seconds*1000}:{})},{enableWorker:false,enableWorkerForMSE:false,seekType:'range'});
+          r.engine=engine;
+          engine.on(library.Events.ERROR,()=>fallback(r,'Originalformat nicht unterstützt'));
+          if(library.Events.MEDIA_INFO)engine.on(library.Events.MEDIA_INFO,info=>{
+            const codecs=[info.videoCodec,info.audioCodec].filter(c=>typeof c==='string'&&c.length);
+            const mse=[window.MediaSource,window.ManagedMediaSource].filter(x=>typeof x?.isTypeSupported==='function');
+            if(codecs.length&&mse.length&&!mse.some(x=>x.isTypeSupported((info.videoCodec?'video':'audio')+'/mp4; codecs="'+codecs.join(',')+'"')))fallback(r,'Codec nicht vom Endgerät unterstützt');
+          });
+          engine.attachMediaElement(v);update(r);engine.load();
+          Promise.resolve(engine.play()).catch(()=>{if(alive()&&run===r)state.textContent='Nativ · Zum Start Play im Videoplayer drücken.'});
+          r.startup=setTimeout(()=>{if(!r.started&&video(r)?.readyState<2)fallback(r,'Originalstream nicht startbereit')},20000);
+        }catch(e){if(alive()&&run===r)await fallback(r,e.message||'Originalformat nicht verfügbar')}
+      }else{
+        if(await this.hlsComponent()){
+          if(!alive()||run!==r)return;
+          r.mediaElement=this.element('ha-hls-player');r.mediaElement.url=relay;r.mediaElement.controls=true;r.mediaElement.playsInline=true;r.mediaElement.autoPlay=true;r.mediaElement.aspectRatio=16/9;
+        }else{
+          if(!alive()||run!==r)return;
+          r.mediaElement=this.element('video');r.mediaElement.src=relay;r.mediaElement.controls=true;r.mediaElement.playsInline=true;r.mediaElement.autoplay=true;
+        }
+        mediaBox.append(r.mediaElement);
+      }
+      if(!alive()||run!==r)return;
+      let lastKeepalive=Date.now();
+      r.tick=setInterval(()=>{update(r);if(Date.now()-lastKeepalive>=30000){lastKeepalive=Date.now();this.media('keepalive',{session:result.session}).catch(()=>{if(alive())state.textContent='Streamsitzung nicht mehr erreichbar.'})}},1000);
+      update(r);
+    };
+    const fail=async e=>{
+      if(run)await dispose(run,false);
+      if(!alive())return;
+      state.textContent='Wiedergabe konnte nicht gestartet werden: '+(e.message||e);
+      actions.hidden=false;controls.hidden=false;resumeLabel.hidden=!syncable;advanced.open=true;
+    };
+    const start=async(mode)=>{
+      if(pending||run||!alive())return;
+      pending=true;fallbackUsed=false;state.textContent='Stream wird angefordert …';
+      try{await openMode(mode,mode==='transcoded'?'browser':target.value)}
+      catch(e){await fail(e)}
+      finally{pending=false}
+    };
+    const native=this.button('▶ Nativ / LAN',()=>start('native')),transcoded=this.button('▶ Transcodiert / In App',()=>start('transcoded'));
+    native.className='play-primary play-native';transcoded.className='play-primary';
+    const nativeChoice=this.element('div',undefined,'play-choice'),nativeHint=this.element('div','Originalqualität · In App','muted');nativeChoice.append(native,nativeHint);
+    target.addEventListener('change',()=>nativeHint.textContent=target.value==='browser'?'Originalqualität · In App':target.value==='player'?'Originalqualität · Kodi / Player':'Originalqualität · VLC / Kodi');
+    const appChoice=this.element('div',undefined,'play-choice');appChoice.append(transcoded,this.element('div','Direkt in Home Assistant','muted'));
+    const castButton=this.button('▣ Auf Fernseher',async()=>{
+      if(pending||run||!alive())return;
+      pending=true;castPicker.hidden=false;castTarget.replaceChildren();
+      try{
+        const reply=await this.media('cast_list');
+        const available=(reply.players||[]).filter(p=>!['unavailable','unknown'].includes(p.state));
+        for(const p of available){const option=this.element('option',p.name+(p.busy?' (belegt)':''));option.value=p.entity_id;option.disabled=p.busy;castTarget.append(option)}
+        castTarget.value=available.find(p=>!p.busy)?.entity_id||'';
+        castGo.disabled=!castTarget.value;
+        state.textContent=available.length?'Fernseher auswählen.':'Keine Google-Cast-Geräte gefunden. Google Cast in HA einrichten.';
+      }catch(e){state.textContent='Google Cast nicht verfügbar: '+(e.message||e);castGo.disabled=true}
+      finally{pending=false}
+    });castButton.className='play-primary play-native';
+    const castGo=this.button('Start',async()=>{
+      if(pending||run||!castTarget.value||!alive())return;
+      pending=true;castGo.disabled=true;state.textContent='TV-Wiedergabe wird gestartet …';
+      try{
+        await this.media('cast_start',{kind:isLive?'live':'recording',ids:[row.id],player:castTarget.value,title:String(row.title||'TV Mosaic').slice(0,256),height:Number(quality.value),resume:resume.checked});
+        if(alive()){showRemoteAfter=true;dialog.close()}
+      }catch(e){if(alive())state.textContent='Fernseher: '+(e.message||e)}
+      finally{pending=false;castGo.disabled=false}
+    },true);
+    castTarget.addEventListener('change',()=>castGo.disabled=!castTarget.value);
+    castPicker.append(castTarget,castGo);
+    const castChoice=this.element('div',undefined,'play-choice');castChoice.append(castButton,this.element('div','Google Cast · HLS','muted'));
+    actions.append(nativeChoice,appChoice,castChoice);
+    advanced.append(controls,notice,linkBox);
+    dialog.append(actions,resumeLabel,castPicker,state,mediaBox,positionRow,advanced);
     this.shadowRoot.append(dialog);
     dialog.addEventListener('close',()=>{
-      closed=true;this.playerDialog=null;if(tick!=null)clearInterval(tick);this.playPositionTimer=null;dialog.remove();this.infoOpen=false;
-      this.releasePlayback().then(()=>{if(this.error)this.render()});
+      closed=true;this.playerDialog=null;
+      const done=this.releasePlayback();dialog.remove();
+      done.then(()=>{this.infoOpen=false;if(showRemoteAfter&&this.isConnected)this.showCastControls();else if(this.error&&this.isConnected)this.render()});
     },{once:true});
     dialog.showModal();transcoded.focus();
-    if(this._hass)this.media('capabilities').then(reply=>{
-      const caps=reply.caps||{}, protocol=isLive?caps.protocols:caps.pb_protocols;
-      if(!closed&&!pending&&!playback&&Number.isInteger(protocol)&&!(protocol&16)){
-        notice.textContent='Der Server meldet kein HLS. In-App-Wiedergabe kann fehlschlagen; Nativ / LAN verwenden.';advanced.open=true;
-      }
-    }).catch(()=>{});
+  }
+  showCastControls(){
+    if(this.infoOpen||this.busy)return;
+    this.infoOpen=true;
+    const dialog=this.element('dialog',undefined,'player-dialog'),heading=this.element('div',undefined,'info-heading');
+    const close=this.button('×',()=>dialog.close());close.className='info-close';close.setAttribute('aria-label','TV-Steuerung schließen');
+    heading.append(this.element('h3','TV-Wiedergabe'),close);
+    const content=this.element('div'),status=this.element('div',undefined,'player-status');dialog.append(heading,status,content);
+    let stopped=false,loading=false,timer,commandPending=false,editing=false;
+    const control=async(session,command,value)=>{
+      if(commandPending||stopped)return;
+      commandPending=true;
+      try{await this.media('cast_control',{session,command,...(value!=null?{value}:{})});status.textContent=''}
+      catch(e){status.textContent='TV-Steuerung: '+(e.message||e)}
+      finally{commandPending=false;refresh()}
+    };
+    const refresh=async()=>{
+      if(stopped||loading||commandPending||editing)return;
+      loading=true;
+      try{
+        const reply=await this.media('cast_list');if(stopped)return;
+        content.replaceChildren();
+        const sessions=reply.sessions||[];
+        if(!sessions.length){content.append(this.element('p','Keine eigene TV-Mosaic-Wiedergabe aktiv.','muted'));return}
+        for(const c of sessions){
+          const box=this.element('div',undefined,'cast-control-box'),name=(reply.players||[]).find(p=>p.entity_id===c.entity_id)?.name||c.entity_id;
+          box.append(this.element('strong',c.title),this.element('div',name+' · '+({playing:'Wiedergabe',paused:'Pausiert',buffering:'Puffert',loading:'Wird gestartet'}[c.state]||c.state),'muted'));
+          if(c.kind==='recording'&&Number.isFinite(c.position)){
+            const progress=this.element(c.can_seek&&c.duration>0?'input':'progress');
+            progress.max=c.duration>0?c.duration:Math.max(c.position,1);progress.value=c.position;
+            if(c.can_seek&&c.duration>0){
+              progress.type='range';progress.min=0;progress.step=1;progress.setAttribute('aria-label','TV-Abspielposition');
+              progress.addEventListener('focus',()=>editing=true);progress.addEventListener('blur',()=>editing=false);
+              progress.addEventListener('change',()=>{editing=false;control(c.session,'seek',Number(progress.value))});
+            }
+            box.append(progress,this.element('div',this.timeLabel(c.position)+' / '+this.timeLabel(c.duration),'muted'));
+          }
+          const bar=this.element('div',undefined,'toolbar');
+          if(c.can_seek&&Number.isFinite(c.position)){
+            bar.append(this.button('−30 s',()=>control(c.session,'seek',Math.max(0,c.position-30))));
+          }
+          if(c.can_pause)bar.append(this.button(c.state==='paused'?'▶ Fortsetzen':'Ⅱ Pause',()=>control(c.session,c.state==='paused'?'play':'pause')));
+          if(c.can_seek&&Number.isFinite(c.position)){
+            bar.append(this.button('+30 s',()=>control(c.session,'seek',Math.min(c.duration||86400,c.position+30))));
+          }
+          bar.append(this.button('■ TV-Wiedergabe stoppen',()=>control(c.session,'stop')));
+          box.append(bar);
+          if(c.can_volume&&Number.isFinite(c.volume)){
+            const volume=this.element('div',undefined,'toolbar');
+            volume.append(this.button('−',()=>control(c.session,'volume',Math.max(0,c.volume-.05))),this.element('span','Lautstärke '+Math.round(c.volume*100)+'%'),this.button('+',()=>control(c.session,'volume',Math.min(1,c.volume+.05))));box.append(volume);
+          }
+          if(c.kind==='recording')box.append(this.element('div',c.sync_message||(c.sync_enabled?'Positionssync aktiv'+(c.saved_position!=null?' · '+this.timeLabel(c.saved_position):''):'Kein Positionssync'),'muted'));
+          content.append(box);
+        }
+      }catch(e){if(!stopped)status.textContent='TV-Status nicht verfügbar: '+(e.message||e)}
+      finally{loading=false}
+    };
+    this.shadowRoot.append(dialog);this.castDialog=dialog;
+    dialog.addEventListener('close',()=>{stopped=true;clearInterval(timer);this.castDialog=null;this.infoOpen=false;dialog.remove()},{once:true});
+    dialog.showModal();close.focus();refresh();timer=setInterval(refresh,3000);
   }
   rowButton(label, callback, disabled=false, danger=false) {
     const b=this.button(label,callback,disabled,danger);
@@ -757,6 +928,9 @@ class TVMosaicRecordingsCard extends HTMLElement {
       button.position-save{font-size:.82rem;padding:3px 7px;border-radius:4px}
       .play-controls{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
       .play-controls[hidden]{display:none}
+      .cast-control-box{border-bottom:1px solid var(--divider-color,#ddd);padding:8px 0}
+      .cast-control-box progress,.cast-control-box input[type=range]{width:100%;accent-color:var(--primary-color)}
+      .cast-control-box progress{height:8px}.cast-control-box input[type=range]{box-sizing:border-box;padding:0;border:0}
       .play-controls label{margin:0}
       .play-controls select{font:inherit;background:var(--card-background-color,#fff);color:var(--primary-text-color);border:1px solid var(--divider-color);border-radius:6px;padding:4px}
       .player-dialog label{display:flex;gap:6px;align-items:center;margin:8px 0}
@@ -834,6 +1008,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
       toolbar.append(search);
     }
     toolbar.append(this.button('Aktualisieren',()=>this.load(),this.busy));
+    if(this.unified||this.live||this.archive||this.active)toolbar.append(this.button('▣ TV-Wiedergabe',()=>this.showCastControls(),this.busy));
     if(!this.series&&!this.active&&!this.live){
       const selectedCount=this.selected.size;
       if(this.unified){

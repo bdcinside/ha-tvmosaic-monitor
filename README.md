@@ -57,13 +57,13 @@ A sortable Home Assistant flex-table-card example is in `examples/recordings-das
 
 After updating the integration and restarting Home Assistant, register this dashboard resource once under **Settings → Dashboards → Resources → Add resource** (advanced mode may be necessary):
 
-- URL: `/tvmosaic_monitor/recordings-card.js?v=0.7.0`
+- URL: `/tvmosaic_monitor/recordings-card-0.7.1.js`
 - Type: JavaScript module
 
 Add a manual dashboard card using [examples/management-dashboard.yaml](examples/management-dashboard.yaml):
 
 ```yaml
-type: custom:tvmosaic-recordings-card-v2
+type: custom:tvmosaic-recordings-card-v3
 mode: unified
 cellspacing: 2
 grid_options:
@@ -269,3 +269,8 @@ Cast sessions are owned by the integration, not the phone's browser. Closing the
 The existing unified and series card YAML remains unchanged. Update the integration, restart Home Assistant and change the module resource to `/tvmosaic_monitor/recordings-card.js?v=0.7.0`. The native loader, HLS fallback, synchronization safeguards and Cast session lifecycle have synthetic tests. Actual browser codec compatibility, seeking, resume write-back and Cast streaming still require validation on a real TV Mosaic/HA installation and receiver. Begin with a disposable recording and, for Live TV, an available tuner.
 
 The bundled [mpegts.js 1.8.2 and dependency notices](custom_components/tvmosaic_monitor/vendor/README.md) are distributed under their respective upstream licences. No CDN, codec binaries or new transcoder are included.
+
+
+## Version 0.7.1: bypass stale dashboard card registration
+
+If a card displays an old version after updating the integration, restarting Home Assistant and reloading the browser, the browser may still be loading an older script or retaining an earlier custom-element definition. Version 0.7.1 registers a new explicit resource path, `/tvmosaic_monitor/recordings-card-0.7.1.js`, and the card type `custom:tvmosaic-recordings-card-v3`. Replace the existing resource rather than adding a second parallel resource; use the [updated example](examples/management-dashboard.yaml) for both the unified and series cards. The old resource and element aliases remain available for compatibility if not already registered. Verify the footer says **Karte v0.7.1**. If the new path returns 404, the running integration has not registered the new static resource; inspect Home Assistant's integration logs and installed files. No recording-management or playback behavior is changed in this patch.

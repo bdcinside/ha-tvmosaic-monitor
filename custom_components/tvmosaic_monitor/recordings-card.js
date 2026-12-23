@@ -1,7 +1,7 @@
-/* TV Mosaic recording manager, no external scripts or dependencies. */
-const TVMOSAIC_CARD_VERSION = "0.7.0";
+/* TV Mosaic recording manager. Native playback uses a locally bundled library. */
+const TVMOSAIC_CARD_VERSION = "0.7.1";
 let TVMOSAIC_MPEGTS_PROMISE;
-const TVMOSAIC_CARD_TAG = "tvmosaic-recordings-card-v2";
+const TVMOSAIC_CARD_TAG = "tvmosaic-recordings-card-v3";
 const TVMOSAIC_KINDS = ['active','planned','archive','live'];
 class TVMosaicRecordingsCard extends HTMLElement {
   constructor() {
@@ -1079,8 +1079,10 @@ class TVMosaicRecordingsCard extends HTMLElement {
     if(!this.busy&&!this.live&&!this.series)this.fetchProgress(visible);
   }
 }
-// A new element name bypasses a stale earlier definition in the same HA tab.
+// A new element name bypasses stale earlier definitions in the same HA tab.
 if(!customElements.get(TVMOSAIC_CARD_TAG))customElements.define(TVMOSAIC_CARD_TAG,TVMosaicRecordingsCard);
-if(!customElements.get('tvmosaic-recordings-card'))customElements.define('tvmosaic-recordings-card',class extends TVMosaicRecordingsCard {});
+for(const alias of ['tvmosaic-recordings-card-v2','tvmosaic-recordings-card']){
+  if(!customElements.get(alias))customElements.define(alias,class extends TVMosaicRecordingsCard {});
+}
 window.customCards=window.customCards||[];
 window.customCards.push({type:TVMOSAIC_CARD_TAG,name:'TV Mosaic Aufnahmen',description:'Aufnahmen, Live-TV und Serienregeln mit Sendungsinformationen'});

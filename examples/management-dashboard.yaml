@@ -1,9 +1,9 @@
 type: vertical-stack
 cards:
-  - type: custom:tvmosaic-recordings-card-v2
+  - type: custom:tvmosaic-recordings-card-v3
     mode: unified
     cellspacing: 2
-  - type: custom:tvmosaic-recordings-card-v2
+  - type: custom:tvmosaic-recordings-card-v3
     mode: series
     cellspacing: 2
 grid_options:

@@ -21,6 +21,7 @@ const registry=new Map();
 // An old dashboard script may already have registered the legacy card.
 class OldRecordingCard extends Element {}
 registry.set('tvmosaic-recordings-card',OldRecordingCard);
+registry.set('tvmosaic-recordings-card-v2',OldRecordingCard);
 const preferences=new Map();
 const context={
   localStorage:{getItem:key=>preferences.get(key)??null,setItem:(key,value)=>preferences.set(key,value)},
@@ -31,9 +32,17 @@ const context={
   document:{createElement:name=>registry.has(name)?new (registry.get(name))():new Element(name)}
 };
 vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../custom_components/tvmosaic_monitor/recordings-card.js'),'utf8'),context);
-const Card=registry.get('tvmosaic-recordings-card-v2');
+const Card=registry.get('tvmosaic-recordings-card-v3');
 assert.notEqual(Card,OldRecordingCard);
 assert.equal(registry.get('tvmosaic-recordings-card'),OldRecordingCard);
+assert.equal(registry.get('tvmosaic-recordings-card-v2'),OldRecordingCard);
+const currentVersion=JSON.parse(fs.readFileSync(path.join(__dirname,'../custom_components/tvmosaic_monitor/manifest.json'),'utf8')).version;
+assert.ok(fs.readFileSync(path.join(__dirname,'../custom_components/tvmosaic_monitor/management.py'),'utf8').includes('recordings-card-'+currentVersion+'.js'));
+const freshRegistry=new Map();
+const freshContext={...context,window:{...context.window},customElements:{get:name=>freshRegistry.get(name),define:(name,cls)=>freshRegistry.set(name,cls)}};
+vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../custom_components/tvmosaic_monitor/recordings-card.js'),'utf8'),freshContext);
+assert.ok(freshRegistry.get('tvmosaic-recordings-card-v2').prototype instanceof freshRegistry.get('tvmosaic-recordings-card-v3'));
+assert.ok(freshRegistry.get('tvmosaic-recordings-card').prototype instanceof freshRegistry.get('tvmosaic-recordings-card-v3'));
 // Stub full table rendering; test container configuration and actual column definitions.
 const realRender=Card.prototype.render;
 Card.prototype.render=function(){};
@@ -75,7 +84,7 @@ const css=card.shadowRoot.find(el=>el.tag==='style').textContent;
 assert.ok(css.includes('height:auto;min-height:0;padding:0;border:0'));
 assert.ok(css.includes('td button.row-action{color:var(--error-color,#b3261e);font-weight:700}'));
 assert.ok(css.includes('width:13px;height:13px;min-width:0;min-height:0;padding:0'));
-assert.ok(card.shadowRoot.find(el=>el.textContent==='Karte v0.7.0'));
+assert.ok(card.shadowRoot.find(el=>el.textContent==='Karte v0.7.1'));
 card.rows=[
   {id:'a',title:'Serie',channel:'TV',start:Math.floor(Date.now()/1000)+600,can_cancel:true},
   {id:'b',title:'Film',channel:'TV',start:Math.floor(Date.now()/1000)+1200,can_cancel:true}

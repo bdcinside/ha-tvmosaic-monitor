@@ -4,11 +4,12 @@ const fs=require('node:fs');
 const vm=require('node:vm');
 const path=require('node:path');
 class Element {
-  constructor(tag='host'){this.tag=tag;this.style={};this.children=[];this.isConnected=false;this.events={};this.attributes={};}
+  constructor(tag='host'){this.tag=tag;this.style={};this.children=[];this.isConnected=false;this.events={};this.attributes={};this.scrollLeft=0;this.scrollTop=0;}
   attachShadow(){this.shadowRoot=new Element('shadow');return this.shadowRoot;}
   append(...children){for(const child of children){child.parent=this;this.children.push(child);}}
   replaceChildren(...children){this.children=[];this.append(...children);}
   setAttribute(name,value){this.attributes[name]=value;}
+  getAttribute(name){return this.attributes[name]??null;}
   addEventListener(type,listener){(this.events[type]??=[]).push(listener);}
   dispatch(type,event={}){for(const listener of this.events[type]||[])listener(event);}
   find(predicate){if(predicate(this))return this;for(const child of this.children){const found=child.find(predicate);if(found)return found;}}
@@ -28,17 +29,18 @@ registry.set('tvmosaic-recordings-card',OldRecordingCard);
 registry.set('tvmosaic-recordings-card-v2',OldRecordingCard);
 registry.set('tvmosaic-recordings-card-v3',OldRecordingCard);
 registry.set('tvmosaic-recordings-card-v4',OldRecordingCard);
-const preferences=new Map();
+const preferences=new Map(),session=new Map(),intervals=[];
 const context={
+  sessionStorage:{getItem:key=>session.get(key)??null,setItem:(key,value)=>session.set(key,value)},
   localStorage:{getItem:key=>preferences.get(key)??null,setItem:(key,value)=>preferences.set(key,value)},
   HTMLElement:Element,
   customElements:{get:name=>registry.get(name), define:(name,cls)=>registry.set(name,cls)},
   window:{location:{origin:'http://homeassistant.local:8123'},navigator:{userAgent:'Mozilla/5.0 (Linux; Android 17)'}},
-  URL, setInterval:()=>1, clearInterval:()=>{}, setTimeout, clearTimeout,
+  URL, setInterval:(cb,ms)=>{intervals.push({cb,ms});return intervals.length}, clearInterval:()=>{}, setTimeout, clearTimeout,
   document:{createElement:name=>registry.has(name)?new (registry.get(name))():new Element(name)}
 };
 vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../custom_components/tvmosaic_monitor/recordings-card.js'),'utf8'),context);
-const Card=registry.get('tvmosaic-recordings-card-v7');
+const Card=registry.get('tvmosaic-recordings-card-v8');
 assert.notEqual(Card,OldRecordingCard);
 assert.equal(registry.get('tvmosaic-recordings-card'),OldRecordingCard);
 assert.equal(registry.get('tvmosaic-recordings-card-v2'),OldRecordingCard);
@@ -47,8 +49,8 @@ assert.ok(fs.readFileSync(path.join(__dirname,'../custom_components/tvmosaic_mon
 const freshRegistry=new Map();
 const freshContext={...context,window:{...context.window},customElements:{get:name=>freshRegistry.get(name),define:(name,cls)=>freshRegistry.set(name,cls)}};
 vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../custom_components/tvmosaic_monitor/recordings-card.js'),'utf8'),freshContext);
-assert.ok(freshRegistry.get('tvmosaic-recordings-card-v2').prototype instanceof freshRegistry.get('tvmosaic-recordings-card-v7'));
-assert.ok(freshRegistry.get('tvmosaic-recordings-card').prototype instanceof freshRegistry.get('tvmosaic-recordings-card-v7'));
+assert.ok(freshRegistry.get('tvmosaic-recordings-card-v2').prototype instanceof freshRegistry.get('tvmosaic-recordings-card-v8'));
+assert.ok(freshRegistry.get('tvmosaic-recordings-card').prototype instanceof freshRegistry.get('tvmosaic-recordings-card-v8'));
 // Stub full table rendering; test container configuration and actual column definitions.
 const realRender=Card.prototype.render;
 Card.prototype.render=function(){};
@@ -90,7 +92,7 @@ const css=card.shadowRoot.find(el=>el.tag==='style').textContent;
 assert.ok(css.includes('height:auto;min-height:0;padding:0;border:0'));
 assert.ok(css.includes('td button.row-action{color:var(--error-color,#b3261e);font-weight:700}'));
 assert.ok(css.includes('width:13px;height:13px;min-width:0;min-height:0;padding:0'));
-assert.ok(card.shadowRoot.find(el=>el.textContent==='Karte v0.8.3'));
+assert.ok(card.shadowRoot.find(el=>el.textContent==='Karte v0.8.4'));
 const order={id:'schedule:1',title:'Eisenbahn-Romantik',channel:'SR',start:null,schedule_only:true,can_cancel:false};
 assert.equal(card.status(order),'Geplant (Auftrag)');
 assert.equal(card.isSelectable(order),false);
@@ -637,5 +639,82 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   assert.equal(remoteCalls.find(c=>c[0]==='cast_control')[1].command,'pause');
   tvDialog.find(el=>el.attributes['aria-label']==='TV-Steuerung schließen').dispatch('click');
   assert.equal(remoteCalls.filter(c=>c[0]==='cast_control').length,1,'Closing remote controls never stops TV');
+  // Tabbed card: persistent child instances, independent view state, no hidden-tab loads.
+  const dashboardCard=new Card();dashboardCard.setConfig({mode:'dashboard',cellspacing:2,view_id:'dashboardCard-test',grid_options:{columns:'full'}});
+  assert.equal(dashboardCard.subcards.length,4);assert.equal(dashboardCard.activeTab,'unified');
+  const [recTab,liveTab,seriesTab,epgTab]=dashboardCard.subcards;
+  assert.equal(dashboardCard.panes.get('unified').hidden,false);assert.equal(dashboardCard.panes.get('live').hidden,true);
+  assert.equal(recTab.shadowRoot.find(el=>el.attributes['data-kind']==='live'),undefined);
+  const tabCalls=[];
+  const mixedHass={callWS:async msg=>{
+    tabCalls.push(msg);
+    if(msg.type==='tvmosaic_monitor/manage')return {rows:[],entry_id:'tab-server'};
+    if(msg.type==='tvmosaic_monitor/playback')return {rows:[{...match,id:'live-a',channel_number:3}],epg_available:true};
+    if(msg.type==='tvmosaic_monitor/series')return {rows:[],timers_available:true};
+    if(msg.action==='search')return {rows:[match],limited:false};
+    if(msg.action==='record')return {acknowledged:true};
+    throw Error('Unexpected request');
+  }};
+  dashboardCard.hass=mixedHass;
+  dashboardCard.subcards.forEach(c=>{c.isConnected=true;c.connectedCallback()});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(tabCalls.length,2,'Only the recordings tab loads initially');
+  assert.equal(intervals.at(-1).ms,120000);
+  dashboardCard.activateTab('live');await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(tabCalls.length,3);assert.equal(dashboardCard.panes.get('live').hidden,false);
+  await liveTab.sortBy('start');liveTab.viewRestorePending=false;
+  liveTab.tableScroll.scrollLeft=280;liveTab.tableScroll.scrollTop=70;
+  liveTab.showInfo(liveTab.rows[0]);
+  liveTab.shadowRoot.find(el=>el.className==='info-close').dispatch('click');
+  assert.equal(liveTab.tableScroll.scrollLeft,280);
+  assert.equal(liveTab.tableScroll.scrollTop,70);
+  dashboardCard.activateTab('series');await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(intervals.at(-1).ms,300000);
+  dashboardCard.activateTab('live');assert.equal(liveTab.sortKey,'start');assert.equal(liveTab.tableScroll.scrollLeft,280);
+  dashboardCard.setConfig({mode:'dashboard',cellspacing:2,view_id:'dashboardCard-test',grid_options:{columns:'full'}});
+  assert.equal(dashboardCard.subcards[1],liveTab,'Equivalent HA config must not replace the child');
+  dashboardCard.activateTab('epg');assert.equal(tabCalls.length,4,'EPG must wait for search');
+  let epgInput=epgTab.shadowRoot.find(el=>el.attributes.role==='searchbox');
+  epgInput.value='Reise';epgInput.dispatch('input');
+  let epgScope=epgTab.shadowRoot.find(el=>el.attributes['aria-label']==='Suchbereich');
+  epgScope.value='description';epgScope.dispatch('change');await epgTab.load();
+  epgTab.tableScroll.scrollLeft=370;epgTab.tableScroll.scrollTop=25;
+  epgTab.showRecord(epgTab.rows[0]);
+  epgTab.shadowRoot.find(el=>el.textContent==='Jetzt aufnehmen').dispatch('click');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(epgTab.query,'Reise');assert.equal(epgTab.guideScope,'description');assert.equal(epgTab.rows.length,1);
+  assert.equal(epgTab.tableScroll.scrollLeft,370);assert.equal(epgTab.tableScroll.scrollTop,25);
+  assert.equal(tabCalls.filter(c=>c.action==='search').length,2);
+  assert.equal(recTab.needsRefresh,true);
+  dashboardCard.activateTab('live');await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(liveTab.sortKey,'start');assert.equal(liveTab.tableScroll.scrollLeft,280);
+  // A background response must not replace the table while a user interacts.
+  liveTab.lastInteraction=0;
+  let resolveLive;
+  liveTab.media=()=>new Promise(resolve=>{resolveLive=resolve});
+  const oldTable=liveTab.tableScroll;
+  const refresh=liveTab.load(true,true);
+  assert.equal(liveTab.tableScroll,oldTable);
+  liveTab.noteInteraction();resolveLive({rows:[],epg_available:true});await refresh;
+  assert.equal(liveTab.tableScroll,oldTable);assert.equal(liveTab.rows.length,1);
+  liveTab.lastInteraction=0;
+  liveTab.media=async()=>({rows:[{...match,id:'live-a',channel_number:3}],epg_available:true});
+  await liveTab.load(true,true);
+  assert.equal(liveTab.tableScroll,oldTable,'Unchanged idle refresh must retain actual table nodes');
+  liveTab.media=async()=>{throw Error('offline')};liveTab.lastInteraction=0;await liveTab.load(true,true);
+  assert.equal(liveTab.rows.length,1);assert.ok(liveTab.message.includes('letzter Stand'));
+  // Recreate a card with saved sorting/query/scope and initial scroll.
+  const restored=new Card();restored.setConfig({mode:'epg',view_id:'dashboardCard-test',dashboard_child:true});
+  assert.equal(restored.query,'Reise');assert.equal(restored.guideScope,'description');assert.equal(restored.restoreGuideSearch,true);
+  restored._hass=mixedHass;await restored.load(true);
+  assert.equal(restored.tableScroll.scrollLeft,370);assert.equal(restored.tableScroll.scrollTop,25);
+  const savedSort=new Card();savedSort.setConfig({mode:'live',view_id:'dashboardCard-test',dashboard_child:true});
+  assert.equal(savedSort.sortKey,'start');
+  const palette=liveTab.shadowRoot.find(el=>el.tag==='style').textContent;
+  assert.ok(palette.includes('tr.kind-active{color:var(--tvm-active)'));
+  assert.ok(palette.includes('tr.kind-archive{color:var(--tvm-archive)'));
+  assert.ok(palette.includes('tr.kind-epg{color:var(--tvm-epg)'));
+  assert.ok(!palette.includes('#e67e00')&&!palette.includes('#e6a23c'));
+  console.log('Tabbed dashboard, lazy loading, persistent independent views, scroll and EPG recording state, non-disruptive refresh and colour scheme verified.');
   console.log('EPG scope, minimum search, clear X, recording margins, instant and series actions, staged rule toggle, Native MPEG-TS fallback, automatic resume, persistent cast controls, Unified Live TV, persisted category visibility, collision-safe playback, live failure isolation, and recording card: version alias, active mode, multi-selection, keyboard isolation, moved confirmation, safe cancellation, stable search, unified rows, collision-safe selection, programme info, category filters, hidden-selection safety refresh persistence, live listing, explicit playback, session release server header, storage warning thresholds top-right info closure and simplified playback defaults verified.');
 })().catch(err=>{console.error(err);process.exitCode=1});

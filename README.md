@@ -57,14 +57,14 @@ A sortable Home Assistant flex-table-card example is in `examples/recordings-das
 
 After updating the integration and restarting Home Assistant, register this dashboard resource once under **Settings → Dashboards → Resources → Add resource** (advanced mode may be necessary):
 
-- URL: `/tvmosaic_monitor/recordings-card-0.8.3.js`
+- URL: `/tvmosaic_monitor/recordings-card-0.8.4.js`
 - Type: JavaScript module
 
 Add a manual dashboard card using [examples/management-dashboard.yaml](examples/management-dashboard.yaml):
 
 ```yaml
-type: custom:tvmosaic-recordings-card-v7
-mode: unified
+type: custom:tvmosaic-recordings-card-v8
+mode: dashboard
 cellspacing: 2
 grid_options:
   columns: full
@@ -313,3 +313,15 @@ Update and restart Home Assistant; use `/tvmosaic_monitor/recordings-card-0.8.2.
 - Keep the dialog open during VLC playback; closing it explicitly closes the stream. While VLC reads the relay, media traffic keeps the session alive without relying on browser timers. A prepared VLC link expires after about two minutes without media traffic (or a maximum of 12 hours total); reopen VLC from the card if the link expires. Links are private, temporary capabilities and should not be shared. The recording list and cancellation of pending schedule-only orders are unchanged.
 
 Update and restart Home Assistant. Replace the JavaScript resource with `/tvmosaic_monitor/recordings-card-0.8.3.js`; change card types to `custom:tvmosaic-recordings-card-v7` if needed and verify **Karte v0.8.3**. Tested using synthetic HTTP media responses, range and playlist requests, and browser-card contract tests. Real-device VLC launch, throughput and playback continuity (including possible upstream timestamp discontinuities) still need validation on TV Mosaic CE 8.0.0.
+
+
+## Version 0.8.4: tabbed management dashboard
+
+The optional new `dashboard` mode combines recordings, Live TV, series rules and EPG search in four tabs. Use the example above in place of the previous vertical stack. Standalone `unified`, `live`, `series`, `epg` and other recording cards remain available.
+
+- Only the visible tab initializes or polls. Recordings and live programme lists refresh every 120 seconds while idle; series rules every five minutes. EPG searches are explicit, not periodic. After recording or changing a rule, affected tabs refresh when next opened.
+- Each tab independently retains sorting, search text/scope, page and horizontal/vertical table scroll in the current browser session. Sorting is retained across browser sessions. An already-submitted EPG search is restored when revisiting a recreated card. Destructive selections are cleared when switching tabs or leaving the card.
+- Automatic refresh waits until dialogs, selections and recent interaction no longer block it; unchanged rows are not rebuilt. Failed refreshes retain the last successfully loaded list. User-initiated mutations refresh the current list without clearing its filter.
+- Recording in progress: red; planned: blue; completed: green; live TV: teal; EPG: violet; inactive/aborted: gray. The existing recording, scheduling and streaming API behavior is unchanged.
+
+Update and restart Home Assistant. Replace the resource URL with `/tvmosaic_monitor/recordings-card-0.8.4.js` and use `type: custom:tvmosaic-recordings-card-v8`, `mode: dashboard`. Verify **Karte v0.8.4**. Actual Home Assistant mobile scroll, streaming and TV Mosaic server behavior require real-device testing.

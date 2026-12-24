@@ -1,7 +1,7 @@
 /* TV Mosaic recording manager. Native playback uses a locally bundled library. */
-const TVMOSAIC_CARD_VERSION = "0.8.2";
-let TVMOSAIC_MPEGTS_PROMISE;
-const TVMOSAIC_CARD_TAG = "tvmosaic-recordings-card-v6";
+const TVMOSAIC_CARD_VERSION = "0.8.3";
+let TVMOSAIC_MPEGTS_PROMISE, TVMOSAIC_HLS_PROMISE;
+const TVMOSAIC_CARD_TAG = "tvmosaic-recordings-card-v7";
 const TVMOSAIC_KINDS = ['active','planned','archive','live'];
 class TVMosaicRecordingsCard extends HTMLElement {
   constructor() {
@@ -538,15 +538,53 @@ class TVMosaicRecordingsCard extends HTMLElement {
       catch(e){this.message='Wiedergabestopp nicht bestätigt; Server räumt inaktive Sitzungen automatisch auf.';this.error=true;}
     }
   }
-  async hlsComponent(){
-    if(customElements.get('ha-hls-player'))return true;
+  async hlsLibrary(){
+    if(!TVMOSAIC_HLS_PROMISE){
+      TVMOSAIC_HLS_PROMISE=new Promise((resolve,reject)=>{
+        const script=document.createElement('script');
+        script.src='/tvmosaic_monitor/hls-light-1.6.13.js';script.async=true;
+        const timer=setTimeout(()=>{script.remove();reject(new Error('HLS-Player konnte nicht geladen werden'))},12000);
+        script.onload=()=>{clearTimeout(timer);const library=window.Hls;if(library?.isSupported)resolve(library);else reject(new Error('HLS-Player nicht verfügbar'))};
+        script.onerror=()=>{clearTimeout(timer);script.remove();reject(new Error('HLS-Player nicht verfügbar'))};
+        document.head.append(script);
+      }).catch(e=>{TVMOSAIC_HLS_PROMISE=null;throw e});
+    }
+    return TVMOSAIC_HLS_PROMISE;
+  }
+  vlcLaunchURL(url, platform){
+    const u=new URL(url);
+    if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.hash)throw new Error('Ungültiger Streamlink');
+    if(platform==='android'){
+      return 'intent://'+u.host+u.pathname+u.search+'#Intent;scheme='+u.protocol.slice(0,-1)+';action=android.intent.action.VIEW;package=org.videolan.vlc;type=video/mp2t;end';
+    }
+    if(platform==='ios')return 'vlc-x-callback://x-callback-url/stream?url='+encodeURIComponent(u.href);
+    return null; // No universally registered VLC-specific protocol on desktop.
+  }
+  vlcPlatform(){
+    const nav=window.navigator;
+    if(/Android/i.test(nav?.userAgent||''))return 'android';
+    if(/iPhone|iPad|iPod/i.test(nav?.userAgent||'')||(nav?.platform==='MacIntel'&&nav?.maxTouchPoints>1))return 'ios';
+    return 'desktop';
+  }
+  async copyStreamURL(field,state){
+    // Clipboard API is often missing on plain HTTP and in Android WebViews.
+    // Try the deprecated selection-based copy synchronously in that case.
+    const manual=()=>{
+      field.focus();field.select?.();field.setSelectionRange?.(0,field.value.length);
+      try{if(document.execCommand?.('copy')){state.textContent='Streamlink kopiert.';return}}catch(e){}
+      state.textContent='Link markiert. Bitte über das Kontextmenü kopieren oder die VLC-Playlist öffnen.';
+    };
     try{
-      // Import HA's built-in card dependency without attaching a camera or requesting a stream.
-      const helpers=await window.loadCardHelpers?.();
-      helpers?.createCardElement({type:'picture-entity',entity:'sensor.tvmosaic_unused',image:'/local/unused'});
-      await Promise.race([customElements.whenDefined('ha-hls-player'),new Promise(resolve=>setTimeout(resolve,4000))]);
-    }catch(e){}
-    return !!customElements.get('ha-hls-player');
+      if(!window.navigator?.clipboard?.writeText)return manual();
+      await window.navigator.clipboard.writeText(field.value);state.textContent='Streamlink kopiert.';
+    }catch(e){manual()}
+  }
+  bufferedAhead(v){
+    if(!v||!Number.isFinite(v.currentTime))return 0;
+    for(let i=0;i<(v.buffered?.length||0);i++){
+      if(v.buffered.start(i)<=v.currentTime+0.15&&v.buffered.end(i)>v.currentTime)return v.buffered.end(i)-v.currentTime;
+    }
+    return 0;
   }
   async nativeLibrary(){
     if(!TVMOSAIC_MPEGTS_PROMISE){
@@ -575,7 +613,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
     const controls=this.element('div',undefined,'play-controls'), quality=this.element('select');
     quality.setAttribute('aria-label','Transcoding-Auflösung');
     for(const value of [480,720,1080]){const opt=this.element('option',value+'p');opt.value=String(value);quality.append(opt)}
-    quality.value='720';
+    quality.value='480';
     const target=this.element('select');target.setAttribute('aria-label','Native Wiedergabe');
     const player=this.config.player_entity;
     for(const [value,label] of [['browser','Direkt in Home Assistant'],['link','Direktlink (VLC / Kodi)'],...(player&&this._hass?.states?.[player]?[['player','An Kodi / Player senden']]:[])]){
@@ -588,6 +626,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
     const resumeLabel=this.element('label');resumeLabel.append(resume,this.element('span',saved>0?'Fortsetzen bei '+this.timeLabel(saved):'Gespeicherte Position fortsetzen'));resumeLabel.hidden=!syncable;
     const notice=this.element('div',undefined,'muted'),state=this.element('div',undefined,'player-status'),mediaBox=this.element('div',undefined,'media-box'),linkBox=this.element('div',undefined,'toolbar');
     const pos=this.element('div',undefined,'muted'), syncState=this.element('div',undefined,'muted'),positionRow=this.element('div',undefined,'player-position');positionRow.append(pos,syncState);
+    const externalBox=this.element('div',undefined,'external-box');
     const actions=this.element('div',undefined,'play-actions'),castPicker=this.element('div',undefined,'play-controls');
     const castTarget=this.element('select');castTarget.setAttribute('aria-label','Google-Cast-Gerät');castPicker.hidden=true;
     let closed=false,pending=false,run=null,fallbackUsed=false,showRemoteAfter=false;
@@ -628,7 +667,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
         try{const v=video(r);v?.pause?.();v?.removeAttribute?.('src');v?.load?.()}catch(e){}
         if(this.playSession===r.result.session)this.playSession=null;
         if(run===r)run=null;
-        mediaBox.replaceChildren();linkBox.replaceChildren();
+        mediaBox.replaceChildren();linkBox.replaceChildren();externalBox.replaceChildren();
         try{const reply=await this.media('close',{session:r.result.session,...(n!=null&&r.sync&&n!==r.lastSaved?{position:n}:{})});
           if(Number.isFinite(reply.position))remember(reply.position);
           if(reply.sync_message&&alive())syncState.textContent=reply.sync_message;
@@ -644,10 +683,13 @@ class TVMosaicRecordingsCard extends HTMLElement {
       const v=video(r);
       if(v&&v!==r.boundVideo){
         r.boundVideo=v;
+        v.defaultPlaybackRate=1;v.playbackRate=1;
+        v.addEventListener('ratechange',()=>{if(v.playbackRate!==1)v.playbackRate=1});
         v.addEventListener('pause',()=>{if(!r.disposing)persist(r,true)});
+        v.addEventListener('waiting',()=>{if(alive()&&r.started&&!r.disposing)state.textContent='Wiedergabe puffert …'});
         v.addEventListener('seeked',()=>{if(!r.disposing)update(r);if(r.positionReady)persist(r,true)});
-        v.addEventListener('playing',()=>{r.started=true;clearTimeout(r.startup);if(alive()&&r.mode==='native')state.textContent='Nativ · Originalqualität'});
-        v.addEventListener('error',()=>{if(r.mode==='native')fallback(r,'Codec oder Dateiformat nicht unterstützt');else if(alive())state.textContent='In-App-Wiedergabe fehlgeschlagen. Direktlink unter Weitere Optionen.'});
+        v.addEventListener('playing',()=>{r.started=true;clearTimeout(r.startup);if(alive())state.textContent=r.mode==='native'?'Nativ · Originalqualität':'Transcodiert · '+r.height+'p · 1×'});
+        v.addEventListener('error',()=>{if(r.mode==='native')fallback(r,'Codec oder Dateiformat nicht unterstützt');else if(alive())state.textContent='In-App-Wiedergabe fehlgeschlagen. Schließen und VLC versuchen.'});
       }
       if(v&&v.readyState>=2){
         if(!v.paused&&!v.seeking&&v.currentTime>0){r.started=true;clearTimeout(r.startup)}
@@ -661,10 +703,24 @@ class TVMosaicRecordingsCard extends HTMLElement {
         }
         if(r.seekTarget!=null&&!r.positionReady){
           if(!v.seeking&&Math.abs(v.currentTime-r.seekTarget)<=3&&r.seekRequested){r.positionReady=true;r.seekTarget=null}
-          else if(!r.seekRequested&&v.seekable?.length&&v.seekable.end(v.seekable.length-1)>=r.seekTarget){
+          else if(!r.seekRequested&&!r.started&&v.seekable?.length&&v.seekable.start(0)<=r.seekTarget&&v.seekable.end(v.seekable.length-1)>=r.seekTarget){
             try{v.currentTime=r.seekTarget;r.seekRequested=true}catch(e){}
           }
-          if(!r.positionReady&&Date.now()-r.openedAt>20000)syncState.textContent='Fortsetzen nicht bestätigt; bisherige Position bleibt erhalten.';
+          if(!r.positionReady&&(r.started||Date.now()-r.openedAt>20000)){
+            r.sync=false;r.positionReady=true;r.seekTarget=null;
+            syncState.textContent='Fortsetzen nicht bestätigt; bisherige Position bleibt erhalten.';
+          }
+        }
+        if(r.bufferingStart&&r.positionReady&&!v.seeking){
+          const ahead=this.bufferedAhead(v);
+          const remaining=Number.isFinite(v.duration)?Math.max(0,v.duration-v.currentTime):Infinity;
+          const goal=Math.min(r.bufferGoal||10,remaining);
+          // The server's live window may be shorter than our preferred buffer.
+          // Start with what is available after a bounded wait, never at >1×.
+          if(!v.paused||ahead>=goal-0.1||(ahead>0.5&&Date.now()-r.openedAt>15000)){
+            r.bufferingStart=false;
+            if(v.paused)try{Promise.resolve(v.play()).catch(()=>{if(alive()&&run===r)state.textContent='Puffer bereit · Play im Videoplayer drücken.'})}catch(e){}
+          }else if(!r.started)state.textContent='Puffer wird aufgebaut · '+Math.floor(ahead)+' s';
         }
         if(!isLive&&Number.isFinite(v.currentTime)){
           pos.textContent='Abspielposition: '+this.timeLabel(v.currentTime)+(Number.isFinite(v.duration)?' / '+this.timeLabel(v.duration):'');
@@ -688,16 +744,36 @@ class TVMosaicRecordingsCard extends HTMLElement {
       const result=await this.media('open',{kind:isLive?'live':'recording',mode,ids:[row.id],height:Number(quality.value),sync:syncable&&destination==='browser'});
       if(!alive()){await this.media('close',{session:result.session}).catch(()=>{});return}
       const desired=destination==='browser'&&syncable?(overrideSeek??(resume.checked?(result.resume_position??saved):null)):null;
-      const r={result,mode,destination,openedAt:Date.now(),sync:!!result.sync_enabled,lastSaved:result.resume_position,lastSaveAt:Date.now(),
+      const r={result,mode,destination,height:Number(quality.value),openedAt:Date.now(),sync:destination==='browser'&&!!result.sync_enabled,lastSaved:result.resume_position,lastSaveAt:Date.now(),
         seekTarget:desired>0?desired:null,positionReady:!(desired>0),seekRequested:false,started:false};
       run=r;this.playSession=result.session;actions.hidden=true;controls.hidden=true;castPicker.hidden=true;resumeLabel.hidden=true;
       state.textContent=mode==='transcoded'?(reason?'Transcodiert · '+reason:'Transcodiert · '+quality.value+'p'):'Nativ · Originalqualität';
       syncState.textContent=r.sync?'Automatische Positionsspeicherung aktiv':(result.sync_message||'');
       const relay=new URL(result.path,window.location.origin).href;
-      const direct=this.element('a','Direktlink öffnen','direct-link');direct.href=result.url;direct.target='_blank';direct.rel='noopener noreferrer';
-      linkBox.append(direct,this.button('Link kopieren',async()=>{try{await navigator.clipboard.writeText(result.url)}catch(e){state.textContent='Kopieren nicht möglich.'}}));
-      if(destination==='link'){
-        advanced.open=true;state.textContent='Originalstream: Link für VLC / Kodi bereit.'+(isLive?' Dialog während der Live-Wiedergabe offen lassen.':'');
+      const externalURL=result.external_path?new URL(result.external_path,window.location.origin).href:relay;
+      const field=this.element('input');field.type='text';field.readOnly=true;field.value=externalURL;
+      field.setAttribute('aria-label','Vollständiger Streamlink');field.className='stream-url';
+      field.addEventListener('focus',()=>field.select?.());
+      const copy=this.button('Link kopieren',()=>this.copyStreamURL(field,state));
+      const direct=this.element('a','Server-Direktlink öffnen','direct-link');direct.href=result.url;direct.target='_blank';direct.rel='noopener noreferrer';
+      linkBox.append(field,copy);if(destination!=='vlc')linkBox.append(direct);
+      if(destination==='vlc'||destination==='link'){
+        // A real subsequent tap is required for Android/Chrome intent dispatch.
+        // Never start an embedded player or a second tuner for VLC.
+        const platform=this.vlcPlatform(),launch=mode==='native'&&result.external_path?this.vlcLaunchURL(externalURL,platform):null;
+        const playlist=result.playlist_path?new URL(result.playlist_path,window.location.origin).href:null;
+        if(launch){
+          const a=this.element('a','▶ In VLC öffnen','play-primary vlc-launch');a.href=launch;
+          externalBox.append(a);
+        }
+        if(playlist){
+          const m3u=this.element('a',launch?'VLC-Playlist herunterladen':'▶ VLC-Playlist öffnen','play-primary vlc-launch play-native');
+          m3u.href=playlist;m3u.download='TV-Mosaic.m3u';externalBox.append(m3u);
+        }
+        externalBox.append(this.element('div',launch?'Wenn die App den VLC-Aufruf blockiert, die Playlist in VLC öffnen.':'Die heruntergeladene M3U-Datei mit VLC öffnen.','muted'));
+        if(!launch&&!playlist)externalBox.append(this.element('div','Streamlink manuell in VLC öffnen.','muted'));
+        advanced.open=true;
+        state.textContent='Originalstream für VLC bereit · keine Positionssynchronisation. Link zeitlich begrenzt.'+(isLive?' Dialog zum Stoppen der Live-Wiedergabe schließen.':'');
       }else if(destination==='player'&&player){
         await this._hass.callService('media_player','play_media',{entity_id:player,media_content_id:result.url,media_content_type:'video'});
         state.textContent='Wiedergabe an Player gesendet.'+(isLive?' Dialog während des Live-Streams offen lassen.':'');
@@ -707,7 +783,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
           if(!alive()||run!==r)return;
           if(!library.isSupported()||(isLive&&!library.getFeatureList().mseLivePlayback))throw new Error('Browser unterstützt keine native TS-Wiedergabe');
           const v=this.element('video');v.controls=true;v.playsInline=true;v.autoplay=true;r.mediaElement=v;mediaBox.append(v);
-          const engine=library.createPlayer({type:'mpegts',url:relay,isLive:isLive||row.state===0,...(!isLive&&row.duration_seconds>0?{duration:row.duration_seconds*1000}:{})},{enableWorker:false,enableWorkerForMSE:false,seekType:'range'});
+          const engine=library.createPlayer({type:'mpegts',url:relay,isLive:isLive||row.state===0,...(!isLive&&row.duration_seconds>0?{duration:row.duration_seconds*1000}:{})},{enableWorker:false,enableWorkerForMSE:false,seekType:'range',liveBufferLatencyChasing:false,liveSync:false,enableStashBuffer:true,stashInitialSize:1024*1024});
           r.engine=engine;
           engine.on(library.Events.ERROR,()=>fallback(r,'Originalformat nicht unterstützt'));
           if(library.Events.MEDIA_INFO)engine.on(library.Events.MEDIA_INFO,info=>{
@@ -720,18 +796,48 @@ class TVMosaicRecordingsCard extends HTMLElement {
           r.startup=setTimeout(()=>{if(!r.started&&video(r)?.readyState<2)fallback(r,'Originalstream nicht startbereit')},20000);
         }catch(e){if(alive()&&run===r)await fallback(r,e.message||'Originalformat nicht verfügbar')}
       }else{
-        if(await this.hlsComponent()){
-          if(!alive()||run!==r)return;
-          r.mediaElement=this.element('ha-hls-player');r.mediaElement.url=relay;r.mediaElement.controls=true;r.mediaElement.playsInline=true;r.mediaElement.autoPlay=true;r.mediaElement.aspectRatio=16/9;
+        // HA's camera component enables 2× live catch-up and low-latency
+        // HLS. Use a dedicated local HLS instance for continuous TV playback.
+        const v=this.element('video');v.controls=true;v.playsInline=true;v.preload='auto';
+        v.autoplay=false;r.mediaElement=v;r.bufferingStart=true;r.bufferGoal=10;
+        mediaBox.append(v);update(r);
+        v.addEventListener('progress',()=>update(r));v.addEventListener('canplay',()=>update(r));
+        let Hls;
+        try{Hls=await this.hlsLibrary()}catch(e){}
+        if(!alive()||run!==r)return;
+        if(Hls?.isSupported()){
+          const hls=new Hls({
+            lowLatencyMode:false,maxLiveSyncPlaybackRate:1,
+            liveSyncDurationCount:5,liveMaxLatencyDurationCount:Infinity,liveSyncMode:'buffered',
+            initialLiveManifestSize:1,maxBufferLength:45,maxMaxBufferLength:90,
+            backBufferLength:45,maxBufferSize:40*1000*1000,
+            enableWorker:true,startOnSegmentBoundary:true
+          });
+          r.engine=hls;
+          hls.on(Hls.Events.LEVEL_LOADED,(_event,data)=>{
+            const details=data?.details;
+            // Do not demand more than the server's advertised live window.
+            if(details?.live&&Number.isFinite(details.totalduration))r.bufferGoal=Math.min(10,Math.max(1,details.totalduration-details.targetduration));
+          });
+          hls.on(Hls.Events.FRAG_BUFFERED,()=>update(r));
+          hls.on(Hls.Events.ERROR,(_event,data)=>{
+            if(!alive()||run!==r||!data?.fatal)return;
+            // Avoid restart loops which can replay earlier parts of a recording.
+            r.bufferingStart=false;
+            state.textContent='HLS-Stream unterbrochen. Wiedergabe neu starten oder VLC öffnen.';
+            hls.stopLoad();
+          });
+          hls.loadSource(relay);hls.attachMedia(v);
+        }else if(v.canPlayType?.('application/vnd.apple.mpegurl')){
+          // Safari/iOS can play HLS directly. It still uses the rate guard.
+          v.src=relay;
         }else{
-          if(!alive()||run!==r)return;
-          r.mediaElement=this.element('video');r.mediaElement.src=relay;r.mediaElement.controls=true;r.mediaElement.playsInline=true;r.mediaElement.autoplay=true;
+          throw new Error('HLS wird von diesem Browser nicht unterstützt. Bitte VLC verwenden.');
         }
-        mediaBox.append(r.mediaElement);
       }
       if(!alive()||run!==r)return;
       let lastKeepalive=Date.now();
-      r.tick=setInterval(()=>{update(r);if(Date.now()-lastKeepalive>=30000){lastKeepalive=Date.now();this.media('keepalive',{session:result.session}).catch(()=>{if(alive())state.textContent='Streamsitzung nicht mehr erreichbar.'})}},1000);
+      r.tick=setInterval(()=>{update(r);if(r.destination!=='vlc'&&Date.now()-lastKeepalive>=30000){lastKeepalive=Date.now();this.media('keepalive',{session:result.session}).catch(()=>{if(alive())state.textContent='Streamsitzung nicht mehr erreichbar.'})}},1000);
       update(r);
     };
     const fail=async e=>{
@@ -740,10 +846,10 @@ class TVMosaicRecordingsCard extends HTMLElement {
       state.textContent='Wiedergabe konnte nicht gestartet werden: '+(e.message||e);
       actions.hidden=false;controls.hidden=false;resumeLabel.hidden=!syncable;advanced.open=true;
     };
-    const start=async(mode)=>{
+    const start=async(mode,destination)=>{
       if(pending||run||!alive())return;
       pending=true;fallbackUsed=false;state.textContent='Stream wird angefordert …';
-      try{await openMode(mode,mode==='transcoded'?'browser':target.value)}
+      try{await openMode(mode,destination||(mode==='transcoded'?'browser':target.value))}
       catch(e){await fail(e)}
       finally{pending=false}
     };
@@ -751,7 +857,8 @@ class TVMosaicRecordingsCard extends HTMLElement {
     native.className='play-primary play-native';transcoded.className='play-primary';
     const nativeChoice=this.element('div',undefined,'play-choice'),nativeHint=this.element('div','Originalqualität · In App','muted');nativeChoice.append(native,nativeHint);
     target.addEventListener('change',()=>nativeHint.textContent=target.value==='browser'?'Originalqualität · In App':target.value==='player'?'Originalqualität · Kodi / Player':'Originalqualität · VLC / Kodi');
-    const appChoice=this.element('div',undefined,'play-choice');appChoice.append(transcoded,this.element('div','Direkt in Home Assistant','muted'));
+    const appChoice=this.element('div',undefined,'play-choice'),appHint=this.element('div','Direkt in Home Assistant · 480p','muted');appChoice.append(transcoded,appHint);
+    quality.addEventListener('change',()=>appHint.textContent='Direkt in Home Assistant · '+quality.value+'p');
     const castButton=this.button('▣ Auf Fernseher',async()=>{
       if(pending||run||!alive())return;
       pending=true;castPicker.hidden=false;castTarget.replaceChildren();
@@ -777,9 +884,11 @@ class TVMosaicRecordingsCard extends HTMLElement {
     castTarget.addEventListener('change',()=>castGo.disabled=!castTarget.value);
     castPicker.append(castTarget,castGo);
     const castChoice=this.element('div',undefined,'play-choice');castChoice.append(castButton,this.element('div','Google Cast · HLS','muted'));
-    actions.append(nativeChoice,appChoice,castChoice);
+    const vlc=this.button('▶ VLC',()=>start('native','vlc'));vlc.className='play-primary play-native';
+    const vlcChoice=this.element('div',undefined,'play-choice');vlcChoice.append(vlc,this.element('div','Extern · Originalqualität','muted'));
+    actions.append(appChoice,vlcChoice,nativeChoice,castChoice);
     advanced.append(controls,notice,linkBox);
-    dialog.append(actions,resumeLabel,castPicker,state,mediaBox,positionRow,advanced);
+    dialog.append(actions,resumeLabel,castPicker,state,mediaBox,externalBox,positionRow,advanced);
     this.shadowRoot.append(dialog);
     dialog.addEventListener('close',()=>{
       closed=true;this.playerDialog=null;
@@ -1034,6 +1143,10 @@ class TVMosaicRecordingsCard extends HTMLElement {
       .player-dialog .player-status{font-size:.84rem;margin:10px 0;overflow-wrap:anywhere}
       .media-box video,.media-box ha-hls-player{width:100%;max-height:58vh;display:block}
       .direct-link{color:var(--primary-color);font-weight:600}
+      .external-box:empty{display:none}
+      .external-box{display:flex;flex-direction:column;gap:8px;margin:10px 0}
+      .vlc-launch{text-decoration:none;display:block;text-align:center;border-radius:6px;box-sizing:border-box}
+      .stream-url{box-sizing:border-box;width:100%;min-width:0;font:inherit;user-select:all;touch-action:manipulation}
       .programme-image{max-width:100%;max-height:180px;object-fit:contain;display:block;margin:10px auto}
       .scroll{overflow:auto;max-height:70vh} table{width:100%;border-collapse:collapse;font-size:.88rem;line-height:1.15}
       th,td{padding:${this.cellspacing}px 10px;text-align:left;border-bottom:1px solid var(--divider-color,#ddd);vertical-align:middle;line-height:1.15}
@@ -1212,7 +1325,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
 }
 // A new element name bypasses stale earlier definitions in the same HA tab.
 if(!customElements.get(TVMOSAIC_CARD_TAG))customElements.define(TVMOSAIC_CARD_TAG,TVMosaicRecordingsCard);
-for(const alias of ['tvmosaic-recordings-card-v5','tvmosaic-recordings-card-v4','tvmosaic-recordings-card-v3','tvmosaic-recordings-card-v2','tvmosaic-recordings-card']){
+for(const alias of ['tvmosaic-recordings-card-v6','tvmosaic-recordings-card-v5','tvmosaic-recordings-card-v4','tvmosaic-recordings-card-v3','tvmosaic-recordings-card-v2','tvmosaic-recordings-card']){
   if(!customElements.get(alias))customElements.define(alias,class extends TVMosaicRecordingsCard {});
 }
 window.customCards=window.customCards||[];

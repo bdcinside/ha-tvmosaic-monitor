@@ -13,6 +13,10 @@ class Element {
   dispatch(type,event={}){for(const listener of this.events[type]||[])listener(event);}
   find(predicate){if(predicate(this))return this;for(const child of this.children){const found=child.find(predicate);if(found)return found;}}
   focus(){}
+  select(){this.selected=true;}
+  setSelectionRange(start,end){this.selection=[start,end];}
+  canPlayType(){return this.tag==='video'?'maybe':'';}
+  play(){this.paused=false;this.dispatch('playing');return Promise.resolve();}
   showModal(){}
   close(value){this.returnValue=value;this.dispatch('close');}
   remove(){if(this.parent)this.parent.children=this.parent.children.filter(x=>x!==this);}
@@ -29,12 +33,12 @@ const context={
   localStorage:{getItem:key=>preferences.get(key)??null,setItem:(key,value)=>preferences.set(key,value)},
   HTMLElement:Element,
   customElements:{get:name=>registry.get(name), define:(name,cls)=>registry.set(name,cls)},
-  window:{location:{origin:'http://homeassistant.local:8123'}},
+  window:{location:{origin:'http://homeassistant.local:8123'},navigator:{userAgent:'Mozilla/5.0 (Linux; Android 17)'}},
   URL, setInterval:()=>1, clearInterval:()=>{}, setTimeout, clearTimeout,
   document:{createElement:name=>registry.has(name)?new (registry.get(name))():new Element(name)}
 };
 vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../custom_components/tvmosaic_monitor/recordings-card.js'),'utf8'),context);
-const Card=registry.get('tvmosaic-recordings-card-v6');
+const Card=registry.get('tvmosaic-recordings-card-v7');
 assert.notEqual(Card,OldRecordingCard);
 assert.equal(registry.get('tvmosaic-recordings-card'),OldRecordingCard);
 assert.equal(registry.get('tvmosaic-recordings-card-v2'),OldRecordingCard);
@@ -43,8 +47,8 @@ assert.ok(fs.readFileSync(path.join(__dirname,'../custom_components/tvmosaic_mon
 const freshRegistry=new Map();
 const freshContext={...context,window:{...context.window},customElements:{get:name=>freshRegistry.get(name),define:(name,cls)=>freshRegistry.set(name,cls)}};
 vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../custom_components/tvmosaic_monitor/recordings-card.js'),'utf8'),freshContext);
-assert.ok(freshRegistry.get('tvmosaic-recordings-card-v2').prototype instanceof freshRegistry.get('tvmosaic-recordings-card-v6'));
-assert.ok(freshRegistry.get('tvmosaic-recordings-card').prototype instanceof freshRegistry.get('tvmosaic-recordings-card-v6'));
+assert.ok(freshRegistry.get('tvmosaic-recordings-card-v2').prototype instanceof freshRegistry.get('tvmosaic-recordings-card-v7'));
+assert.ok(freshRegistry.get('tvmosaic-recordings-card').prototype instanceof freshRegistry.get('tvmosaic-recordings-card-v7'));
 // Stub full table rendering; test container configuration and actual column definitions.
 const realRender=Card.prototype.render;
 Card.prototype.render=function(){};
@@ -86,7 +90,7 @@ const css=card.shadowRoot.find(el=>el.tag==='style').textContent;
 assert.ok(css.includes('height:auto;min-height:0;padding:0;border:0'));
 assert.ok(css.includes('td button.row-action{color:var(--error-color,#b3261e);font-weight:700}'));
 assert.ok(css.includes('width:13px;height:13px;min-width:0;min-height:0;padding:0'));
-assert.ok(card.shadowRoot.find(el=>el.textContent==='Karte v0.8.2'));
+assert.ok(card.shadowRoot.find(el=>el.textContent==='Karte v0.8.3'));
 const order={id:'schedule:1',title:'Eisenbahn-Romantik',channel:'SR',start:null,schedule_only:true,can_cancel:false};
 assert.equal(card.status(order),'Geplant (Auftrag)');
 assert.equal(card.isSelectable(order),false);
@@ -275,7 +279,7 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
       {id:'same',channel_number:1,channel:'Das Erste',title:'Aktuell',start:now-600,end:now+1200,duration_seconds:1800,next_title:'Danach',next_start:now+1200},
       {id:'locked',channel_number:2,channel:'Gesperrt',title:'Gesperrte Sendung',locked:true}
     ]};
-    if(action==='open')return {session:'merged-live',path:'/api/tvmosaic_monitor/playback/token/key',url:'http://192.168.2.50:9270/live'};
+    if(action==='open')return {session:'merged-live',path:'/api/tvmosaic_monitor/playback/token/key',url:'http://192.168.2.50:9270/live',...(extra.mode==='native'?{external_path:'/api/tvmosaic_monitor/playback/token/key/stream.ts',playlist_path:'/api/tvmosaic_monitor/playback/token/key/stream.m3u'}:{})};
     return {};
   };
   await unified.toggleKind('live');
@@ -337,7 +341,7 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
       {id:'ch1',channel_number:1,channel:'Das Erste',title:'Aktuell',start:now-600,end:now+1200,duration_seconds:1800,next_title:'Danach',next_start:now+1200},
       {id:'ch2',channel:'Gesperrt',title:'Sendung',locked:true}
     ],server:{free_gib:188.33,used_gib:1577.01,total_gib:1765.34}};
-    if(action==='open')return {session:'scoped',path:'/api/tvmosaic_monitor/playback/token/key',url:'http://192.168.2.50:9270/live'};
+    if(action==='open')return {session:'scoped',path:'/api/tvmosaic_monitor/playback/token/key',url:'http://192.168.2.50:9270/live',...(extra.mode==='native'?{external_path:'/api/tvmosaic_monitor/playback/token/key/stream.ts',playlist_path:'/api/tvmosaic_monitor/playback/token/key/stream.m3u'}:{})};
     return {};
   };
   await liveCard.load();
@@ -360,24 +364,80 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   assert.equal(playbackCalls.filter(r=>r[0]==='open').length,1);
   assert.equal(playbackCalls.find(r=>r[0]==='open')[1].kind,'live');
   assert.equal(playbackCalls.find(r=>r[0]==='open')[1].mode,'native');
-  assert.ok(playerDialog.find(el=>el.textContent==='Direktlink öffnen'));
+  assert.ok(playerDialog.find(el=>el.textContent==='Server-Direktlink öffnen'));
+  const vlcLink=playerDialog.find(el=>el.textContent==='▶ In VLC öffnen');
+  assert.equal(vlcLink.href,'intent://homeassistant.local:8123/api/tvmosaic_monitor/playback/token/key/stream.ts#Intent;scheme=http;action=android.intent.action.VIEW;package=org.videolan.vlc;type=video/mp2t;end');
+  assert.equal(playerDialog.find(el=>el.textContent==='VLC-Playlist herunterladen').href,'http://homeassistant.local:8123/api/tvmosaic_monitor/playback/token/key/stream.m3u');
+  const sourceField=playerDialog.find(el=>el.attributes['aria-label']==='Vollständiger Streamlink');
+  assert.equal(sourceField.value,'http://homeassistant.local:8123/api/tvmosaic_monitor/playback/token/key/stream.ts');
+  assert.equal(sourceField.readOnly,true);
+  playerDialog.find(el=>el.textContent==='Link kopieren').dispatch('click');
+  assert.equal(sourceField.selected,true);
+  assert.deepEqual(sourceField.selection,[0,sourceField.value.length]);
+  assert.ok(playerDialog.find(el=>el.textContent?.startsWith('Link markiert.')));
+  assert.equal(liveCard.vlcLaunchURL('https://ha.example/stream.ts?a=1&b=2','ios'),'vlc-x-callback://x-callback-url/stream?url=https%3A%2F%2Fha.example%2Fstream.ts%3Fa%3D1%26b%3D2');
+  assert.equal(liveCard.vlcLaunchURL('http://ha.example/stream.ts','desktop'),null);
   assert.equal(choices.hidden,true);
   assert.equal(playerDialog.find(el=>el.className==='play-controls').hidden,true);
   assert.equal(playerDialog.find(el=>el.tag==='video'),undefined,'A link-only target must not launch a second stream');
   playerDialog.find(el=>el.attributes['aria-label']==='Live-Wiedergabe beenden').dispatch('click');
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(playbackCalls.find(r=>r[0]==='close')[1].session,'scoped');
-  liveCard.hlsComponent=async()=>false;
+  let hlsConfig,hlsEvents={},hlsDestroyed=false;
+  class HlsMock {
+    static isSupported(){return true}
+    static Events={LEVEL_LOADED:'level',FRAG_BUFFERED:'buffered',ERROR:'error'};
+    constructor(config){hlsConfig=config}
+    on(name,cb){hlsEvents[name]=cb}
+    loadSource(url){this.url=url}
+    attachMedia(v){this.video=v}
+    detachMedia(){}
+    destroy(){hlsDestroyed=true}
+    stopLoad(){}
+  }
+  liveCard.hlsLibrary=async()=>HlsMock;
   liveCard.shadowRoot.find(el=>el.textContent==='▶ Live').dispatch('click');
   const simpleDialog=liveCard.shadowRoot.find(el=>el.className==='player-dialog');simpleDialog.isConnected=true;
   simpleDialog.find(el=>el.textContent==='▶ Transcodiert / In App').dispatch('click');
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(playbackCalls.filter(r=>r[0]==='open').at(-1)[1].mode,'transcoded','In-app launch always uses HLS');
-  assert.equal(playbackCalls.filter(r=>r[0]==='open').at(-1)[1].height,720);
+  assert.equal(playbackCalls.filter(r=>r[0]==='open').at(-1)[1].height,480);
+  assert.equal(hlsConfig.maxLiveSyncPlaybackRate,1);
+  assert.equal(hlsConfig.lowLatencyMode,false);
+  assert.equal(hlsConfig.liveSyncMode,'buffered');
+  assert.ok(hlsConfig.maxBufferLength>=45);
+  const bufferVideo=simpleDialog.find(el=>el.tag==='video');
+  bufferVideo.readyState=3;bufferVideo.currentTime=1;bufferVideo.paused=true;bufferVideo.duration=Infinity;
+  let end=4;
+  bufferVideo.buffered={length:1,start:()=>0,end:()=>end};
+  hlsEvents.buffered();assert.equal(bufferVideo.paused,true,'Wait for startup buffer');
+  end=12;hlsEvents.buffered();assert.equal(bufferVideo.paused,false,'Start when enough data is buffered');
+  bufferVideo.playbackRate=2;bufferVideo.dispatch('ratechange');assert.equal(bufferVideo.playbackRate,1);
   assert.equal(simpleDialog.find(el=>el.className==='play-actions').hidden,true);
-  assert.ok(simpleDialog.find(el=>el.tag==='video'),'In-app fallback creates embedded video');
+  assert.ok(simpleDialog.find(el=>el.tag==='video'),'Dedicated HLS player creates embedded video');
   assert.equal(simpleDialog.find(el=>el.className==='play-advanced').open,false);
   simpleDialog.find(el=>el.attributes['aria-label']==='Live-Wiedergabe beenden').dispatch('click');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(hlsDestroyed,true);
+  // A separate VLC target never starts the browser player. 720p is explicit.
+  liveCard.shadowRoot.find(el=>el.textContent==='▶ Live').dispatch('click');
+  const explicitVlc=liveCard.shadowRoot.find(el=>el.className==='player-dialog');explicitVlc.isConnected=true;
+  explicitVlc.find(el=>el.textContent==='▶ VLC').dispatch('click');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(playbackCalls.filter(r=>r[0]==='open').at(-1)[1].mode,'native');
+  assert.equal(playbackCalls.filter(r=>r[0]==='open').at(-1)[1].sync,false);
+  assert.ok(explicitVlc.find(el=>el.textContent==='▶ In VLC öffnen'));
+  assert.equal(explicitVlc.find(el=>el.tag==='video'),undefined);
+  explicitVlc.find(el=>el.attributes['aria-label']==='Live-Wiedergabe beenden').dispatch('click');
+  await new Promise(resolve=>setImmediate(resolve));
+  liveCard.shadowRoot.find(el=>el.textContent==='▶ Live').dispatch('click');
+  const highDialog=liveCard.shadowRoot.find(el=>el.className==='player-dialog');highDialog.isConnected=true;
+  highDialog.find(el=>el.attributes['aria-label']==='Transcoding-Auflösung').value='720';
+  highDialog.find(el=>el.attributes['aria-label']==='Transcoding-Auflösung').dispatch('change');
+  highDialog.find(el=>el.textContent==='▶ Transcodiert / In App').dispatch('click');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(playbackCalls.filter(r=>r[0]==='open').at(-1)[1].height,720);
+  highDialog.find(el=>el.attributes['aria-label']==='Live-Wiedergabe beenden').dispatch('click');
   await new Promise(resolve=>setImmediate(resolve));
   // Expert original-in-browser attempt is opt-in and does not request transcoding.
   liveCard.shadowRoot.find(el=>el.textContent==='▶ Live').dispatch('click');
@@ -537,7 +597,7 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
     if(action==='save'||action==='close')return {position:extra.position};
     return {};
   };
-  local.hlsComponent=async()=>false;
+  local.hlsLibrary=async()=>null;
   local.showPlayback({id:'complete',state:3,title:'Film',channel:'TV',has_playback:true,duration_seconds:3600});
   const localDialog=local.shadowRoot.find(el=>el.className==='player-dialog');localDialog.isConnected=true;
   localDialog.find(el=>el.textContent==='▶ Transcodiert / In App').dispatch('click');

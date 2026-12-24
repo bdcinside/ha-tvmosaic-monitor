@@ -18,7 +18,7 @@ from homeassistant.components import websocket_api
 from .api import APIError, public_recording, number
 from .const import DOMAIN
 
-from .playback import PlaybackStore, serve_media, cast_cors_headers, PREFIX
+from .playback import PlaybackStore, serve_media, external_playlist, cast_cors_headers, PREFIX
 from .cast import CastController
 from .guide import schedule_fingerprint, MAX_MARGIN
 from .confirmation import ConfirmationStore, OPERATIONS, allowed, fingerprint, fresh_rows, verify_rows
@@ -121,7 +121,7 @@ async def websocket_manage(hass, connection, msg):
     vol.Optional("ids"): vol.All([vol.All(str, vol.Length(min=1, max=512))], vol.Length(max=50)),
     vol.Optional("kind"): vol.In(("recording", "live", "thumbnail")),
     vol.Optional("mode"): vol.In(("native", "transcoded")),
-    vol.Optional("height", default=720): vol.In((480,720,1080)),
+    vol.Optional("height", default=480): vol.In((480,720,1080)),
     vol.Optional("session"): vol.All(str, vol.Length(min=1,max=128)),
     vol.Optional("position"): vol.All(int, vol.Range(min=1, max=86400)),
     vol.Optional("sync", default=False): bool,
@@ -309,11 +309,22 @@ class PlaybackView(HomeAssistantView):
         # The capability endpoint handles its own CORS, including Range preflight.
         # Avoid registering duplicate OPTIONS routes through HA's global CORS setup.
         from homeassistant.components.http.view import request_handler_factory
-        return [router.add_route(method,self.url,request_handler_factory(hass,self,handler))
-                for method,handler in (("get",self.get),("options",self.options))]
+        routes = [(method, self.url, handler) for method, handler in
+                  (("get", self.get), ("options", self.options))]
+        routes += [(method, self.url + "/stream.ts", self.external)
+                   for method in ("get", "head")]
+        routes.append(("get", self.url + "/stream.m3u", self.playlist))
+        return [router.add_route(method, path, request_handler_factory(hass, self, handler))
+                for method, path, handler in routes]
 
     async def get(self, request, token, key):
         return await serve_media(self.store,request,token,key)
+
+    async def external(self, request, token, key):
+        return await serve_media(self.store, request, token, key, external=True)
+
+    async def playlist(self, request, token, key):
+        return external_playlist(self.store, request, token, key)
 
     async def options(self, request, token, key):
         session, _ = self.store.lookup(token,key)
@@ -333,6 +344,8 @@ async def async_setup_management(hass):
         StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.0.js", str(Path(__file__).parent / "recordings-card.js"), False),
         StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.1.js", str(Path(__file__).parent / "recordings-card.js"), False),
         StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.2.js", str(Path(__file__).parent / "recordings-card.js"), False),
+        StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.3.js", str(Path(__file__).parent / "recordings-card.js"), False),
+        StaticPathConfig(f"/{DOMAIN}/hls-light-1.6.13.js", str(Path(__file__).parent / "vendor" / "hls-light-1.6.13.js"), True),
         StaticPathConfig(f"/{DOMAIN}/mpegts-1.8.2.js", str(Path(__file__).parent / "vendor" / "mpegts-1.8.2.js"), True),
     ])
     websocket_api.async_register_command(hass, websocket_manage)

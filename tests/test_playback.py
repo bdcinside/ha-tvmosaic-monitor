@@ -112,6 +112,99 @@ class PlaybackTest(unittest.IsolatedAsyncioTestCase):
             self.store.lookup(result["session"],key)
         self.assertEqual(self.calls,[],"Closing a stored recording stream must not stop or delete recordings")
 
+    async def test_default_quality_and_vlc_playlist_scope(self):
+        transcoded = await self.store.open(self.client, "user", "entry", "recording", "record1", "transcoded")
+        self.assertEqual(URL(transcoded["url"]).query["height"], "480")
+        self.assertNotIn("external_path", transcoded)
+        token, key = transcoded["path"].split("/")[-2:]
+        request = types.SimpleNamespace(scheme="https", host="ha.example:8123")
+        with self.assertRaises(web.HTTPNotFound):
+            playback.external_playlist(self.store, request, token, key)
+        native = await self.store.open(self.client, "user", "entry", "recording", "record1", "native")
+        token, key = native["path"].split("/")[-2:]
+        self.assertEqual(native["external_path"], native["path"] + "/stream.ts")
+        self.assertEqual(native["playlist_path"], native["path"] + "/stream.m3u")
+        playlist = playback.external_playlist(self.store, request, token, key)
+        self.assertEqual(playlist.text, "#EXTM3U\n#EXTINF:-1,TV Mosaic\nhttps://ha.example:8123" + native["external_path"] + "\n")
+        self.assertNotIn("192.168.2.50", playlist.text)
+        self.assertEqual(playlist.headers["Cache-Control"], "no-store")
+        self.assertIn("TV-Mosaic.m3u", playlist.headers["Content-Disposition"])
+        with self.assertRaises(web.HTTPNotFound):
+            playback.external_playlist(self.store, request, token, "invalid")
+        await self.store.close(self.store.owned(token, "user", "entry"))
+        with self.assertRaises(web.HTTPNotFound):
+            playback.external_playlist(self.store, request, token, key)
+
+    async def test_vlc_head_recording_and_live(self):
+        class Response:
+            status = 200
+            headers = {"Content-Type": "application/octet-stream", "Content-Length": "999",
+                       "Accept-Ranges": "bytes"}
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *exc):
+                return False
+        class HttpClient:
+            calls = []
+            def head(self, url, **kwargs):
+                self.calls.append((url, kwargs))
+                return Response()
+        self.client.session = HttpClient()
+        result = await self.store.open(self.client, "user", "entry", "recording", "record1", "native")
+        token, key = result["path"].split("/")[-2:]
+        request = types.SimpleNamespace(method="HEAD", headers={"Range": "bytes=0-",
+                                                                 "Authorization": "Bearer PRIVATE"})
+        response = await playback.serve_media(self.store, request, token, key, external=True)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.headers["Content-Type"], "video/mp2t")
+        self.assertEqual(response.headers["Content-Length"], "999")
+        self.assertEqual(response.headers["Accept-Ranges"], "bytes")
+        headers = self.client.session.calls[-1][1]["headers"]
+        self.assertEqual(headers["Range"], "bytes=0-")
+        self.assertNotIn("Authorization", headers)
+        live = await self.store.open(self.client, "user", "entry", "live", "stream1", "native")
+        lt, lk = live["path"].split("/")[-2:]
+        response = await playback.serve_media(self.store, request, lt, lk, external=True)
+        self.assertEqual(response.headers["Content-Type"], "video/mp2t")
+        self.assertEqual(len(self.client.session.calls), 1, "Live HEAD must not open another upstream stream")
+
+    async def test_vlc_native_stream_keeps_range_and_bytes(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        raw = bytes([0x47]) + b"test-transport-stream"
+        class Content:
+            async def read(self, size):
+                return raw[:5]
+            async def iter_chunked(self, size):
+                yield raw[5:]
+        class Response:
+            status = 206
+            headers = {"Content-Type": "application/octet-stream", "Content-Length": str(len(raw)),
+                       "Content-Range": f"bytes 10-{9+len(raw)}/999", "Accept-Ranges": "bytes"}
+            content = Content()
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *exc):
+                return False
+        class HttpClient:
+            calls = []
+            def get(self, url, **kwargs):
+                self.calls.append((url, kwargs))
+                return Response()
+        self.client.session = HttpClient()
+        result = await self.store.open(self.client, "user", "entry", "recording", "record1", "native")
+        async def handler(request):
+            return await playback.serve_media(self.store, request,
+                request.match_info["token"], request.match_info["key"], external=True)
+        app = web.Application()
+        app.router.add_get(playback.PREFIX + "/{token}/{key}/stream.ts", handler)
+        async with TestClient(TestServer(app)) as http:
+            response = await http.get(result["external_path"], headers={"Range": "bytes=10-"})
+            self.assertEqual(response.status, 206)
+            self.assertEqual(await response.read(), raw)
+            self.assertEqual(response.headers["Content-Type"], "video/mp2t")
+            self.assertEqual(response.headers["Content-Range"], Response.headers["Content-Range"])
+            self.assertEqual(self.client.session.calls[-1][1]["headers"]["Range"], "bytes=10-")
+
     async def test_live_session_stop_only_own_client(self):
         with self.assertRaises(api.APIError):
             await self.store.open(self.client,"user","entry","live","locked","native")
@@ -132,14 +225,15 @@ class PlaybackTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_http_relay_rewrites_playlist_and_ignores_request_auth(self):
         class Content:
+            def __init__(self):
+                self.parts = iter((b"#EX", b"TM3U\nse", b""))
             async def read(self, size):
-                return b"#EXTM3U\nsegment.ts\n"
+                return next(self.parts, b"")
             async def iter_chunked(self, size):
-                if False:
-                    yield b""
+                yield b"gment.ts\n"
         class Response:
             status=200
-            headers={"Content-Type":"application/vnd.apple.mpegurl"}
+            headers={"Content-Type":"application/octet-stream"}
             content=Content()
             async def __aenter__(self):
                 return self
@@ -161,6 +255,7 @@ class PlaybackTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(get["allow_redirects"])
         self.assertNotIn("Authorization",get["headers"])
         self.assertNotIn("Cookie",get["headers"])
+        self.assertEqual(get["headers"]["Cache-Control"],"no-cache")
         self.assertEqual(response.headers["Cache-Control"],"no-store")
         with self.assertRaises(web.HTTPNotFound):
             await playback.serve_media(self.store,request,"invalid",key)

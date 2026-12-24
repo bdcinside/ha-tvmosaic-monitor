@@ -57,13 +57,13 @@ A sortable Home Assistant flex-table-card example is in `examples/recordings-das
 
 After updating the integration and restarting Home Assistant, register this dashboard resource once under **Settings → Dashboards → Resources → Add resource** (advanced mode may be necessary):
 
-- URL: `/tvmosaic_monitor/recordings-card-0.8.2.js`
+- URL: `/tvmosaic_monitor/recordings-card-0.8.3.js`
 - Type: JavaScript module
 
 Add a manual dashboard card using [examples/management-dashboard.yaml](examples/management-dashboard.yaml):
 
 ```yaml
-type: custom:tvmosaic-recordings-card-v6
+type: custom:tvmosaic-recordings-card-v7
 mode: unified
 cellspacing: 2
 grid_options:
@@ -303,3 +303,13 @@ The planned/unified tables join `get_recordings` with `get_schedules`. They show
 Schedule-only rows are read-only: the existing cancellation action requires an actual recording ID, so use the original TV Mosaic portal to cancel a schedule-only order. The EPG search marks existing active orders as planned, and scheduling checks current server orders as well as timers before submitting, even after the in-memory duplicate guard expires.
 
 Update and restart Home Assistant; use `/tvmosaic_monitor/recordings-card-0.8.2.js` and, if necessary, `custom:tvmosaic-recordings-card-v6`. Verify **Karte v0.8.2**. The behaviour is tested with synthetic XML, not with a live server.
+
+
+## Version 0.8.3: stable-paced playback and dedicated VLC handoff
+
+- **480p** is the default for transcoding (including the API default). Select 720p or 1080p explicitly under Further options. Original-quality VLC/native playback is not transcoded.
+- The embedded HLS player now uses a dedicated, locally bundled [HLS.js Light 1.6.13](custom_components/tvmosaic_monitor/vendor/HLS-README.md), instead of Home Assistant's camera-oriented HLS player. Low-latency mode and accelerated live catch-up are disabled; the video rate is guarded at 1×. It aims to load 10 seconds before starting, subject to the actual live window and browser; the forward buffer target is 45 seconds. The player avoids automatically restarting the entire media source on fatal errors or seeking to an unconfirmed saved position after playback has already started. The relay preserves HLS sequence/timestamp data and requests fresh upstream responses. No transcoding runs in Home Assistant.
+- **VLC** is a separate choice for Live TV and recordings. First select VLC to request the original stream, then tap **In VLC öffnen** on Android/iOS. The second user gesture is intentional: browsers may block asynchronous external-app launches. On Android the intent explicitly targets `org.videolan.vlc`; iOS uses VLC's stream callback URL. The player receives a token-scoped plain HTTP(S) transport-stream URL from HA without credentials or upstream query parameters. The HA server must be reachable by VLC. For desktop or a WebView that blocks the app link, download/open the M3U playlist with VLC; desktop browsers cannot universally force VLC. The full URL is a selectable read-only field; copy tries the Clipboard API, then selection-based copy, and finally manual selection. An external VLC session never writes resume positions and does not start a parallel embedded player.
+- Keep the dialog open during VLC playback; closing it explicitly closes the stream. While VLC reads the relay, media traffic keeps the session alive without relying on browser timers. A prepared VLC link expires after about two minutes without media traffic (or a maximum of 12 hours total); reopen VLC from the card if the link expires. Links are private, temporary capabilities and should not be shared. The recording list and cancellation of pending schedule-only orders are unchanged.
+
+Update and restart Home Assistant. Replace the JavaScript resource with `/tvmosaic_monitor/recordings-card-0.8.3.js`; change card types to `custom:tvmosaic-recordings-card-v7` if needed and verify **Karte v0.8.3**. Tested using synthetic HTTP media responses, range and playlist requests, and browser-card contract tests. Real-device VLC launch, throughput and playback continuity (including possible upstream timestamp discontinuities) still need validation on TV Mosaic CE 8.0.0.

@@ -107,7 +107,7 @@ class PlaybackStore:
         self.resume_lock = asyncio.Lock()
         self.resume_owners: dict[tuple[str, str], str] = {}
 
-    async def open(self, client, user, entry, kind, object_id, mode, height=720):
+    async def open(self, client, user, entry, kind, object_id, mode, height=480):
         async with self.lock:
             await self.reap()
             if len(self.sessions) >= MAX_SESSIONS:
@@ -169,7 +169,10 @@ class PlaybackStore:
             path = session.add_link(url)
             self.sessions[token] = session
             # The direct TV Mosaic URL never contains credentials; the dashboard relay is capability-bound.
-            return {"session": token, "path": path, "url": str(url), "mode": mode}
+            return {"session": token, "path": path, "url": str(url), "mode": mode,
+                    **({"external_path": path + "/stream.ts",
+                        "playlist_path": path + "/stream.m3u"}
+                       if mode == "native" and kind in ("recording", "live") else {})}
 
     def owned(self, token, user, entry):
         session = self.sessions.get(token)
@@ -291,31 +294,79 @@ def cast_cors_headers(session):
             "Access-Control-Max-Age": "300"}
 
 
-async def serve_media(store, request, token, key):
+def external_media(store, token, key):
+    """Only allow the native root stream, not arbitrary playlist members or thumbnails."""
+    session, upstream = store.lookup(token, key)
+    if (session.kind not in ("live", "recording") or session.mode != "native"
+            or upstream != session.root):
+        raise web.HTTPNotFound()
+    return session
+
+
+def external_playlist(store, request, token, key):
+    external_media(store, token, key)
+    # The origin is the HTTP request to HA itself (including configured reverse
+    # proxy scheme/host), not an arbitrary media URL supplied by the browser.
+    try:
+        origin = URL.build(scheme=request.scheme, authority=request.host)
+        if origin.scheme not in ("http", "https") or not origin.host or origin.user is not None:
+            raise ValueError
+        url = str(origin.origin()) + f"{PREFIX}/{token}/{key}/stream.ts"
+    except (ValueError, TypeError):
+        raise web.HTTPBadRequest() from None
+    return web.Response(text="#EXTM3U\n#EXTINF:-1,TV Mosaic\n" + url + "\n",
+                        content_type="audio/x-mpegurl",
+                        headers={"Cache-Control": "no-store",
+                                 "Referrer-Policy": "no-referrer",
+                                 "Content-Disposition": 'attachment; filename="TV-Mosaic.m3u"'})
+
+
+async def serve_media(store, request, token, key, *, external=False):
     """Bearer capability is limited to this session and registered same-origin resources."""
     session, upstream = store.lookup(token, key)
+    if external:
+        external_media(store, token, key)
     if session.readers >= 8:
         raise web.HTTPTooManyRequests()
-    headers = {"Accept-Encoding": "identity"}
+    headers = {"Accept-Encoding": "identity", "Cache-Control": "no-cache"}
     range_header = request.headers.get("Range")
     if range_header and re.fullmatch(r"bytes=\d*-\d*", range_header):
         headers["Range"] = range_header
+    is_head = getattr(request, "method", "GET") == "HEAD"
+    if is_head and session.kind == "live":
+        return web.Response(headers={"Content-Type": "video/mp2t" if session.mode == "native" else "application/vnd.apple.mpegurl",
+                                     "Cache-Control": "no-store"})
     session.readers += 1
     try:
         # Never pass the Home Assistant auth header or cookies to the upstream.
         auth = session.client.auth if upstream.origin() == session.client.url.origin() else None
-        async with session.client.session.get(
+        request_media = session.client.session.head if is_head else session.client.session.get
+        async with request_media(
             upstream, headers=headers, auth=auth, allow_redirects=False,
             timeout=aiohttp.ClientTimeout(total=None, connect=10, sock_read=30),
             auto_decompress=False,
         ) as response:
+            if is_head and response.status in (405, 501):
+                return web.Response(headers={"Content-Type": "video/mp2t", "Cache-Control": "no-store"})
             if response.status not in (200, 206):
                 raise web.HTTPBadGateway(text="TV Mosaic media unavailable")
             mime = response.headers.get("Content-Type","application/octet-stream").split(";")[0].lower()
             common = {"Cache-Control":"no-store", "X-Content-Type-Options":"nosniff",
                       "Content-Security-Policy":"sandbox; default-src 'none'", "Referrer-Policy":"no-referrer", **cast_cors_headers(session)}
-            # Some servers return a playlist as octet-stream. Sniff only a tiny prefix.
+            if is_head:
+                common["Content-Type"] = "video/mp2t" if external and mime in ("application/octet-stream", "binary/octet-stream") else mime
+                for header in ("Content-Range", "Content-Length", "Accept-Ranges"):
+                    if header in response.headers:
+                        common[header] = response.headers[header]
+                return web.Response(status=response.status, headers=common)
+            # Some servers return a playlist as octet-stream. read(n) may
+            # produce less than n bytes, so finish the small signature first.
             prefix = await response.content.read(4096)
+            while session.mode == "transcoded" and 0 < len(prefix) < 10:
+                more = await response.content.read(10 - len(prefix))
+                if not more:
+                    break
+                prefix += more
             playlist = (session.mode == "transcoded" and
                         (prefix.lstrip(b"\xef\xbb\xbf").startswith(b"#EXTM3U") or
                          mime in ("application/vnd.apple.mpegurl","application/x-mpegurl","audio/mpegurl") or
@@ -347,6 +398,8 @@ async def serve_media(store, request, token, key):
                 return web.Response(body=bytes(data),content_type=mime,headers=common)
             if not (mime.startswith(("video/","audio/")) or mime in ("application/octet-stream","binary/octet-stream")):
                 raise web.HTTPBadGateway(text="Unsupported media type")
+            if external and mime in ("application/octet-stream", "binary/octet-stream"):
+                mime = "video/mp2t"
             common["Content-Type"] = mime
             for header in ("Content-Range","Content-Length","Accept-Ranges"):
                 if header in response.headers:

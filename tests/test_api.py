@@ -179,6 +179,41 @@ class RecordingTest(unittest.TestCase):
         self.assertEqual(parsed[0].recording_end, n + 2460)
         self.assertEqual(parsed[0].margin_source, "schedule")
 
+    def test_management_includes_single_orders_and_all_future_timers(self):
+        n = self.NOW
+        timers = self.timers(("matched", "matched-rule", n+60, 1800),
+                             ("far", "far-rule", n+45*86400, 1800),
+                             ("past", "past-rule", n-1, 1800))
+        def single(sid, start, active="true", repeat="false"):
+            return (f'<schedule><schedule_id>{sid}</schedule_id><active>{active}</active>'
+                    '<margine_before>180</margine_before><margine_after>300</margine_after>'
+                    f'<by_epg><channel_id>c1</channel_id><program_id>P1</program_id><repeat>{repeat}</repeat>'
+                    f'<program><name>Eisenbahn-Romantik (1094)</name><start_time>{start}</start_time>'
+                    '<duration>1800</duration></program></by_epg></schedule>')
+        rules = api.parse_xml('<schedules>' + single("matched-rule", n+60) +
+                              single("pending1", n+19*86400) + single("pending2", n+19*86400) +
+                              single("far-rule", n+45*86400) + single("past-rule", n-1) +
+                              single("disabled", n+100, active="false") +
+                              single("series", n+100, repeat="true") +
+                              single("unknown", "") +
+                              '<schedule><schedule_id>manual</schedule_id><active>true</active><manual>'
+                              f'<title>Manuell</title><channel_id>c1</channel_id><start_time>{n+35*86400}</start_time>'
+                              '<duration>120</duration><day_mask>0</day_mask></manual></schedule></schedules>')
+        channels = api.parse_xml('<channels><channel><channel_id>c1</channel_id><channel_name>SR HD</channel_name></channel></channels>')
+        result = api.parse_management_recordings(timers, rules, channels, None, n)
+        self.assertEqual([r.id for r in result], ["matched", "schedule:pending1", "schedule:pending2",
+                                                "schedule:manual", "far", "schedule:unknown"])
+        pending = result[1]
+        self.assertEqual((pending.channel, pending.start, pending.end, pending.post_roll_seconds),
+                         ("SR HD", n+19*86400, n+19*86400+1800, 300))
+        self.assertTrue(pending.schedule_only)
+        self.assertFalse(pending.can_cancel)
+        self.assertFalse(result[0].schedule_only)
+        self.assertTrue(result[0].can_cancel)
+        self.assertIsNone(result[-1].start)
+        self.assertIsNone(result[-1].recording_start)
+        self.assertEqual(len([r for r in result if r.title == "Eisenbahn-Romantik (1094)"]), 3)
+
     def test_zero_and_default_margin(self):
         timers = self.timers(("a", "s1", self.NOW + 100, 1000), ("b", "s2", self.NOW + 200, 2000))
         rules = api.parse_xml("<schedules><schedule><schedule_id>s1</schedule_id><margine_after>0</margine_after></schedule><schedule><schedule_id>s2</schedule_id><margine_after>-1</margine_after></schedule></schedules>")

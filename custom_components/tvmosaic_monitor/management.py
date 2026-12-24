@@ -257,8 +257,8 @@ async def websocket_guide(hass, connection, msg):
         action = msg["action"]
         result = {"entry_id": entry_id}
         if action == "search":
-            rows, limited = await guide.search(msg.get("query"), msg.get("scope"))
-            result.update(rows=rows, limited=limited, server=server_header(coordinator))
+            rows, limited, fallback = await guide.search(msg.get("query"), msg.get("scope"))
+            result.update(rows=rows, limited=limited, fallback=fallback, server=server_header(coordinator))
         elif action == "record":
             if not all(key in msg for key in ("channel_id", "program_id", "start", "title")):
                 raise APIError("Sendung nicht eindeutig angegeben.")
@@ -331,6 +331,7 @@ async def async_setup_management(hass):
         StaticPathConfig(f"/{DOMAIN}/recordings-card.js", str(Path(__file__).parent / "recordings-card.js"), False),
         StaticPathConfig(f"/{DOMAIN}/recordings-card-0.7.1.js", str(Path(__file__).parent / "recordings-card.js"), False),
         StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.0.js", str(Path(__file__).parent / "recordings-card.js"), False),
+        StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.1.js", str(Path(__file__).parent / "recordings-card.js"), False),
         StaticPathConfig(f"/{DOMAIN}/mpegts-1.8.2.js", str(Path(__file__).parent / "vendor" / "mpegts-1.8.2.js"), True),
     ])
     websocket_api.async_register_command(hass, websocket_manage)

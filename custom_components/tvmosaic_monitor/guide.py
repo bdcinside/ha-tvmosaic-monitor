@@ -10,11 +10,14 @@ import unicodedata
 from xml.etree import ElementTree as ET
 
 from .api import (
-    APIError, ResponseTooLarge, editorial_metadata, extract_episode_title,
+    APIError, AuthError, ResponseTooLarge, editorial_metadata, extract_episode_title, description_lines,
     flag, number, positive, program_details, parse_series_schedules,
 )
 
 GUIDE_LIMIT = 1000
+GUIDE_FALLBACK_DAYS = 28
+GUIDE_WINDOW = 24 * 3600
+GUIDE_TIMEOUT = 45
 MAX_MARGIN = 120
 KEEP_VALUES = (0, 1, 2, 3, 4, 5, 6, 7, 10)
 
@@ -73,13 +76,15 @@ def parse_guide(channels, epg, query, scope, now, limit=GUIDE_LIMIT):
             raw_count += 1
             if cid not in names:
                 continue
-            row = guide_row(names[cid], program)
-            if row is None or row["end"] <= now or row["id"] in seen:
-                continue
-            title = comparable(row["title"])
-            desc = comparable(row["details"]["description"])
+            # Match before building expensive display metadata; the fallback
+            # reads all programmes in a window, not just keyword hits.
+            title = comparable(program.findtext("name"))
+            desc = comparable("\n".join(description_lines(program))) if scope != "title" else ""
             if not ((scope in ("title", "all") and q in title) or
                     (scope in ("description", "all") and q in desc)):
+                continue
+            row = guide_row(names[cid], program)
+            if row is None or row["end"] <= now or row["id"] in seen:
                 continue
             rows.append(row)
             seen.add(row["id"])
@@ -181,22 +186,90 @@ class GuideManager:
         if scope not in ("title", "description", "all"):
             raise APIError("Ungültiger Suchbereich.")
         now = int(time.time())
-        keywords = ("#" if scope == "title" else "") + '"' + query + '"'
+        # Exact phrases can suppress useful substring results. Keep the
+        # server's normal keyword mode, then apply our requested scope locally.
+        keywords = ("#" if scope == "title" else "") + query
         async with self.search_lock:
             channels = await self.client.request("get_channels")
+            if not channel_index(channels):
+                raise APIError("Keine TV-Sender für die EPG-Suche verfügbar.")
             fields = {
-                "keywords": keywords, "start_time": str(now), "end_time": "-1",
+                "keywords": keywords, "start_time": str(now - 1), "end_time": "-1",
                 "epg_short": "false", "requested_count": str(GUIDE_LIMIT + 1),
             }
             reduced = False
             try:
-                epg = await self.client.request("search_epg", **fields)
-            except ResponseTooLarge:
-                reduced = True
-                fields["requested_count"] = "251"
-                epg = await self.client.request("search_epg", **fields)
-        rows, limited = parse_guide(channels, epg, query, scope, now, 250 if reduced else GUIDE_LIMIT)
-        return rows, limited or reduced
+                try:
+                    epg = await self.client.request("search_epg", **fields)
+                except ResponseTooLarge:
+                    reduced = True
+                    fields["requested_count"] = "251"
+                    epg = await self.client.request("search_epg", **fields)
+                rows, limited = parse_guide(channels, epg, query, scope, now,
+                                            250 if reduced else GUIDE_LIMIT)
+                if rows:
+                    return rows, limited or reduced, False
+            except AuthError:
+                raise
+            except APIError:
+                # The CE server can reject keyword searches even when normal
+                # time-window EPG reads work. Try the read-only path below.
+                pass
+            return await self.search_windows(channels, query, scope, now)
+
+    async def read_window(self, start, end):
+        # The regular EPG path does not rely on keyword indexing or unbounded
+        # end_time. Subdivide large responses rather than discarding descriptions.
+        try:
+            yield await self.client.request(
+                "search_epg", start_time=str(start), end_time=str(end),
+                epg_short="false",
+            )
+        except ResponseTooLarge:
+            if end - start <= 3600:
+                raise
+            middle = (start + end) // 2
+            async for epg in self.read_window(start, middle):
+                yield epg
+            async for epg in self.read_window(middle, end):
+                yield epg
+
+    async def search_windows(self, channels, query, scope, now):
+        """Read a bounded 28-day guide and filter locally; do not hide failures."""
+        rows, has_epg, limited = {}, False, False
+        start = now - 1
+        end = start + GUIDE_FALLBACK_DAYS * 86400
+        known = channel_index(channels)
+        try:
+            async with asyncio.timeout(GUIDE_TIMEOUT):
+                while start < end:
+                    stop = min(start + GUIDE_WINDOW, end)
+                    async for epg in self.read_window(start, stop):
+                        has_epg |= any(
+                            group.findtext("channel_id") in known and
+                            group.find("dvblink_epg/program") is not None
+                            for group in epg.findall("channel_epg")
+                        )
+                        matches, _ = parse_guide(channels, epg, query, scope, now, GUIDE_LIMIT + 1)
+                        for row in matches:
+                            rows[row["id"]] = row
+                        if len(rows) > GUIDE_LIMIT:
+                            limited = True
+                            break
+                    if limited:
+                        break
+                    start = stop
+        except AuthError:
+            raise
+        except (TimeoutError, APIError) as exc:
+            if not rows:
+                reason = str(exc) or "Zeitlimit erreicht"
+                raise APIError("EPG-Ersatzsuche konnte nicht abgeschlossen werden: " + reason) from exc
+            limited = True
+        if not has_epg:
+            raise APIError("TV Mosaic liefert keine EPG-Sendungen für die TV-Sender.")
+        ordered = sorted(rows.values(), key=lambda r: (r["start"], r["channel"].casefold(), r["id"]))
+        return ordered[:GUIDE_LIMIT], limited, True
 
     async def fresh_program(self, cid, pid, start, title):
         channels = await self.client.request("get_channels")

@@ -57,13 +57,13 @@ A sortable Home Assistant flex-table-card example is in `examples/recordings-das
 
 After updating the integration and restarting Home Assistant, register this dashboard resource once under **Settings → Dashboards → Resources → Add resource** (advanced mode may be necessary):
 
-- URL: `/tvmosaic_monitor/recordings-card-0.8.0.js`
+- URL: `/tvmosaic_monitor/recordings-card-0.8.1.js`
 - Type: JavaScript module
 
 Add a manual dashboard card using [examples/management-dashboard.yaml](examples/management-dashboard.yaml):
 
 ```yaml
-type: custom:tvmosaic-recordings-card-v4
+type: custom:tvmosaic-recordings-card-v5
 mode: unified
 cellspacing: 2
 grid_options:
@@ -287,3 +287,10 @@ Series rules now have **Deaktivieren** and **Aktivieren**. Both require two conf
 The administrator-only guide websocket exposes only bounded EPG queries, validated programme-based schedule creation and confirmed recurring-rule state changes; no schedule-removal command is exposed. Source: [TV Mosaic client API: search_epg, add_schedule and update_schedule](https://www.team-mediaportal.com/wiki/display/MediaPortal2/TVMosaic%2BClient%2BAPI%2BDocumentation).
 
 Install/update and restart HA; replace the dashboard JavaScript resource with `/tvmosaic_monitor/recordings-card-0.8.0.js`. Use `custom:tvmosaic-recordings-card-v4` in the [three-card dashboard example](examples/management-dashboard.yaml) to avoid stale earlier element definitions. Older resource URLs and card aliases are retained for compatibility. The footer should say **Karte v0.8.0**. The adaptive mobile-table idea is intentionally not implemented in this version. The EPG search, scheduling and recurring-rule updates use documented API XML and synthetic tests; they require real validation on TV Mosaic CE 8.0.0, especially immediate recording and series-rule behavior. Test disposable material first.
+
+
+## Version 0.8.1: more robust EPG search
+
+The default keyword request no longer forces an exact phrase. If it returns no locally matching programmes (or the server rejects the request), the integration reads ordinary EPG time windows and matches the selected scope locally. This fallback scans up to 28 days, includes programmes currently on air, splits oversized responses, deduplicates overlapping windows, and stops at 1000 results or a 45-second time budget. Incomplete searches and unavailable EPG data are shown explicitly. The fallback is a bounded compatibility path rather than a guarantee of EPG coverage beyond 28 days. No recording writes are performed during a search.
+
+Update the integration, restart Home Assistant, and replace the old dashboard resource with `/tvmosaic_monitor/recordings-card-0.8.1.js`. For stale custom-element definitions use `custom:tvmosaic-recordings-card-v5` (see the dashboard example); v4 remains an alias. Verify **Karte v0.8.1**. The compatibility path is covered by synthetic tests, not yet validated against a live TV Mosaic CE 8.0.0 server.

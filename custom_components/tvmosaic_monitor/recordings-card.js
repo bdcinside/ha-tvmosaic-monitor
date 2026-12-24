@@ -1,7 +1,7 @@
 /* TV Mosaic recording manager. Native playback uses a locally bundled library. */
-const TVMOSAIC_CARD_VERSION = "0.8.0";
+const TVMOSAIC_CARD_VERSION = "0.8.1";
 let TVMOSAIC_MPEGTS_PROMISE;
-const TVMOSAIC_CARD_TAG = "tvmosaic-recordings-card-v4";
+const TVMOSAIC_CARD_TAG = "tvmosaic-recordings-card-v5";
 const TVMOSAIC_KINDS = ['active','planned','archive','live'];
 class TVMosaicRecordingsCard extends HTMLElement {
   constructor() {
@@ -15,7 +15,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
       });
     }
     this.rows = []; this.selected = new Set(); this.query = '';
-    this.guideScope='all';this.guideSearched=false;this.guideLimited=false;
+    this.guideScope='all';this.guideSearched=false;this.guideLimited=false;this.guideFallback=false;
     this.visibleKinds=new Set(['active','planned']);
     this.progressCache=new Map();
     this.sortKey = 'start'; this.direction = 1; this.page = 0;
@@ -31,7 +31,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
     this.cellspacing = cellspacing;
     this.config = config; this.entryId = config.entry_id; this.rows = [];this.progressCache.clear();this.serverInfo=null;
     this.selected.clear(); this.visibleKinds=this.restoreKinds();this.liveError=null;this.epgAvailable=null; this.page = 0; this.loaded = false; this.listError = false; this.infoOpen=false;
-    if(this.guideMode){this.query='';this.guideScope='all';this.guideSearched=false;this.guideLimited=false;}
+    if(this.guideMode){this.query='';this.guideScope='all';this.guideSearched=false;this.guideLimited=false;this.guideFallback=false;}
     this.sortKey = config.mode === 'unified' ? 'kind' : config.mode==='live'?'channel_number':config.mode==='series'?'title':'start';
     this.direction = config.mode === 'archive' ? -1 : 1;
     this.subcards = [];
@@ -168,7 +168,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
     try {
       if(this.guideMode){
         const result=await this.guide('search',{query:this.query.trim(),scope:this.guideScope});
-        this.rows=result.rows;this.guideLimited=result.limited;this.guideSearched=true;
+        this.rows=result.rows;this.guideLimited=result.limited;this.guideFallback=result.fallback===true;this.guideSearched=true;
       }else if(this.series){
         const result=await this._hass.callWS({type:'tvmosaic_monitor/series',...(this.entryId?{entry_id:this.entryId}:{})});
         this.entryId=result.entry_id||this.entryId;
@@ -1104,7 +1104,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
       const changed=()=>{
         this.query=search.value;this.page=0;clear.disabled=this.busy||!this.query;
         if(this.guideMode){
-          this.rows=[];this.guideSearched=false;this.guideLimited=false;this.listError=false;this.message='';this.lastLoaded=null;
+          this.rows=[];this.guideSearched=false;this.guideLimited=false;this.guideFallback=false;this.listError=false;this.message='';this.lastLoaded=null;
           submit.disabled=this.busy||!this.guideQueryValid();
         }
         this.renderResults(results);
@@ -1147,7 +1147,8 @@ class TVMosaicRecordingsCard extends HTMLElement {
       card.append(this.element('div','Mindestens drei Buchstaben oder Ziffern eingeben und auf Suchen klicken.','muted'));
       card.append(this.element('div','Karte v'+TVMOSAIC_CARD_VERSION,'muted'));return;
     }
-    if(this.guideMode&&this.guideLimited&&!this.busy)card.append(this.element('div','Ergebnislimit erreicht. Bitte den Suchbegriff präzisieren; weitere Treffer können fehlen.','notice'));
+    if(this.guideMode&&this.guideFallback&&!this.busy)card.append(this.element('div','EPG-Ersatzsuche: laufende Sendungen und bis zu 28 Tage im Voraus durchsucht.','muted'));
+    if(this.guideMode&&this.guideLimited&&!this.busy)card.append(this.element('div','Suche begrenzt oder nicht vollständig abgeschlossen. Weitere Treffer können fehlen.','notice'));
     const filtered=this.filtered(), limit=50, pages=Math.max(1,Math.ceil(filtered.length/limit)); this.page=Math.min(this.page,pages-1);
     const visible=filtered.slice(this.page*limit,(this.page+1)*limit);
     if(this.unified&&this.visibleKinds.has('live')&&this.liveError&&!this.busy)card.append(this.element('div',this.liveError,'message error'));
@@ -1207,7 +1208,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
 }
 // A new element name bypasses stale earlier definitions in the same HA tab.
 if(!customElements.get(TVMOSAIC_CARD_TAG))customElements.define(TVMOSAIC_CARD_TAG,TVMosaicRecordingsCard);
-for(const alias of ['tvmosaic-recordings-card-v3','tvmosaic-recordings-card-v2','tvmosaic-recordings-card']){
+for(const alias of ['tvmosaic-recordings-card-v4','tvmosaic-recordings-card-v3','tvmosaic-recordings-card-v2','tvmosaic-recordings-card']){
   if(!customElements.get(alias))customElements.define(alias,class extends TVMosaicRecordingsCard {});
 }
 window.customCards=window.customCards||[];

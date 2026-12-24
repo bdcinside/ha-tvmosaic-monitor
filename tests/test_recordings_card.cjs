@@ -23,6 +23,7 @@ class OldRecordingCard extends Element {}
 registry.set('tvmosaic-recordings-card',OldRecordingCard);
 registry.set('tvmosaic-recordings-card-v2',OldRecordingCard);
 registry.set('tvmosaic-recordings-card-v3',OldRecordingCard);
+registry.set('tvmosaic-recordings-card-v4',OldRecordingCard);
 const preferences=new Map();
 const context={
   localStorage:{getItem:key=>preferences.get(key)??null,setItem:(key,value)=>preferences.set(key,value)},
@@ -33,7 +34,7 @@ const context={
   document:{createElement:name=>registry.has(name)?new (registry.get(name))():new Element(name)}
 };
 vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../custom_components/tvmosaic_monitor/recordings-card.js'),'utf8'),context);
-const Card=registry.get('tvmosaic-recordings-card-v4');
+const Card=registry.get('tvmosaic-recordings-card-v5');
 assert.notEqual(Card,OldRecordingCard);
 assert.equal(registry.get('tvmosaic-recordings-card'),OldRecordingCard);
 assert.equal(registry.get('tvmosaic-recordings-card-v2'),OldRecordingCard);
@@ -42,8 +43,8 @@ assert.ok(fs.readFileSync(path.join(__dirname,'../custom_components/tvmosaic_mon
 const freshRegistry=new Map();
 const freshContext={...context,window:{...context.window},customElements:{get:name=>freshRegistry.get(name),define:(name,cls)=>freshRegistry.set(name,cls)}};
 vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../custom_components/tvmosaic_monitor/recordings-card.js'),'utf8'),freshContext);
-assert.ok(freshRegistry.get('tvmosaic-recordings-card-v2').prototype instanceof freshRegistry.get('tvmosaic-recordings-card-v4'));
-assert.ok(freshRegistry.get('tvmosaic-recordings-card').prototype instanceof freshRegistry.get('tvmosaic-recordings-card-v4'));
+assert.ok(freshRegistry.get('tvmosaic-recordings-card-v2').prototype instanceof freshRegistry.get('tvmosaic-recordings-card-v5'));
+assert.ok(freshRegistry.get('tvmosaic-recordings-card').prototype instanceof freshRegistry.get('tvmosaic-recordings-card-v5'));
 // Stub full table rendering; test container configuration and actual column definitions.
 const realRender=Card.prototype.render;
 Card.prototype.render=function(){};
@@ -85,7 +86,7 @@ const css=card.shadowRoot.find(el=>el.tag==='style').textContent;
 assert.ok(css.includes('height:auto;min-height:0;padding:0;border:0'));
 assert.ok(css.includes('td button.row-action{color:var(--error-color,#b3261e);font-weight:700}'));
 assert.ok(css.includes('width:13px;height:13px;min-width:0;min-height:0;padding:0'));
-assert.ok(card.shadowRoot.find(el=>el.textContent==='Karte v0.8.0'));
+assert.ok(card.shadowRoot.find(el=>el.textContent==='Karte v0.8.1'));
 card.rows=[
   {id:'a',title:'Serie',channel:'TV',start:Math.floor(Date.now()/1000)+600,can_cancel:true},
   {id:'b',title:'Film',channel:'TV',start:Math.floor(Date.now()/1000)+1200,can_cancel:true}
@@ -477,7 +478,7 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   const match={id:'epg-1',channel_id:'C1',program_id:'P1',title:'Heute im TV',channel:'TV 1',start:now-120,end:now+3600,duration_seconds:3720,series_capable:true,details:{description:'Eine Reise'}};
   epg._hass={callWS:async msg=>{
     guideCalls.push(msg);
-    if(msg.action==='search')return {entry_id:'epg-server',rows:[match],limited:false};
+    if(msg.action==='search')return {entry_id:'epg-server',rows:[match],limited:false,fallback:true};
     if(msg.action==='record')return {acknowledged:true};
     return {};
   }};
@@ -496,6 +497,7 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   assert.equal(guideCalls[0].scope,'description');assert.equal(guideCalls[0].query,'Reise');
   assert.equal(epg.filtered().length,1);
   assert.ok(epg.shadowRoot.find(el=>el.textContent==='1 EPG-Treffer'));
+  assert.ok(epg.shadowRoot.find(el=>el.textContent?.startsWith('EPG-Ersatzsuche:')));
   epg.shadowRoot.find(el=>el.textContent==='● Record').dispatch('click');
   const rec=epg.shadowRoot.find(el=>el.className==='record-dialog');
   assert.ok(rec.find(el=>el.textContent==='Aufnahme jetzt starten'));

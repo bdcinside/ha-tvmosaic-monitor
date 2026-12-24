@@ -50,12 +50,22 @@ class Client:
         self._recordings_poll_at = 10
         self.oversize = False
         self.ignore_update = False
+        self.keyword_empty = False
+        self.keyword_error = False
+        self.window_oversize = False
 
     async def request(self, command, **fields):
         self.calls.append((command, fields))
         if command == "get_channels":
             return CHANNELS
         if command == "search_epg":
+            if "keywords" in fields:
+                if self.keyword_error:
+                    raise api.APIError("keyword unsupported")
+                if self.keyword_empty:
+                    return grouped()
+            elif self.window_oversize and int(fields["end_time"]) - int(fields["start_time"]) > 12 * 3600:
+                raise api.ResponseTooLarge("large window")
             if self.oversize and fields.get("requested_count") == "1001":
                 raise api.ResponseTooLarge("large")
             return self.epg
@@ -78,24 +88,84 @@ class GuideTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(api.APIError):
                 await self.guide.search(query, "all")
         self.assertEqual(self.client.calls, [])
-        title, _ = await self.guide.search("Reise", "title")
+        title, _, fallback = await self.guide.search("Reise", "title")
         self.assertEqual([r["program_id"] for r in title], ["P2"])
-        self.assertEqual(self.client.calls[-1][1]["keywords"], '#"Reise"')
-        desc, _ = await self.guide.search("Reise", "description")
+        self.assertEqual(self.client.calls[-1][1]["keywords"], '#Reise')
+        self.assertFalse(fallback)
+        desc, _, fallback = await self.guide.search("Reise", "description")
         self.assertEqual({r["channel_id"] for r in desc}, {"C1", "C2"})
         self.assertEqual(len(desc), 2)  # duplicates, ended programmes and radio excluded
         self.assertTrue(next(r for r in desc if r["channel_id"] == "C2")["locked"])
-        all_rows, limited = await self.guide.search("Reise", "all")
+        all_rows, limited, fallback = await self.guide.search("Reise", "all")
         self.assertEqual(len(all_rows), 3)
         self.assertFalse(limited)
         self.assertEqual(self.client.calls[-1][1]["end_time"], "-1")
-        self.assertEqual(self.client.calls[-1][1]["keywords"], '"Reise"')
+        self.assertEqual(self.client.calls[-1][1]["keywords"], 'Reise')
+        self.assertFalse(fallback)
 
     async def test_response_limit(self):
         self.client.oversize = True
-        _, limited = await self.guide.search("Reise", "all")
+        _, limited, fallback = await self.guide.search("Reise", "all")
         self.assertTrue(limited)
         self.assertEqual(self.client.calls[-1][1]["requested_count"], "251")
+
+    async def test_keyword_no_results_uses_explicit_time_windows(self):
+        self.client.keyword_empty = True
+        rows, limited, fallback = await self.guide.search("eis", "all")
+        self.assertEqual(len(rows), 3)  # partial match, deduplicated across windows
+        self.assertFalse(limited)
+        self.assertTrue(fallback)
+        requests = [f for c, f in self.client.calls if c == "search_epg"]
+        self.assertEqual(requests[0]["keywords"], "eis")
+        windows = requests[1:]
+        self.assertGreater(len(windows), 1)
+        self.assertTrue(all("keywords" not in f and int(f["end_time"]) > int(f["start_time"])
+                            and f["epg_short"] == "false" for f in windows))
+        self.assertTrue(any(r["start"] < NOW for r in rows))  # currently running
+        self.assertEqual({c for c, _ in self.client.calls}, {"get_channels", "search_epg"})
+        desc, _, _ = await self.guide.search("Reise", "description")
+        self.assertEqual(len(desc), 2)
+        title, _, _ = await self.guide.search("Reise", "title")
+        self.assertEqual([r["program_id"] for r in title], ["P2"])
+        no_hit, limited, fallback = await self.guide.search("Zzz", "all")
+        self.assertEqual(no_hit, [])
+        self.assertFalse(limited)
+        self.assertTrue(fallback)
+
+    async def test_keyword_rejected_and_large_window_is_split(self):
+        self.client.keyword_error = True
+        self.client.window_oversize = True
+        rows, limited, fallback = await self.guide.search("Reise", "all")
+        self.assertEqual(len(rows), 3)
+        self.assertFalse(limited)
+        self.assertTrue(fallback)
+        self.assertTrue(any("keywords" not in fields and
+                            int(fields["end_time"]) - int(fields["start_time"]) == 12 * 3600
+                            for command, fields in self.client.calls if command == "search_epg"))
+
+    async def test_partial_window_error_marks_results_incomplete(self):
+        self.client.keyword_empty = True
+        original = self.client.request
+
+        async def fail_later(command, **fields):
+            if (command == "search_epg" and "keywords" not in fields
+                    and int(fields["start_time"]) > NOW + 3600):
+                raise api.APIError("window unavailable")
+            return await original(command, **fields)
+
+        self.client.request = fail_later
+        rows, limited, fallback = await self.guide.search("Reise", "all")
+        self.assertEqual(len(rows), 3)
+        self.assertTrue(limited)
+        self.assertTrue(fallback)
+        with self.assertRaisesRegex(api.APIError, "nicht abgeschlossen"):
+            await self.guide.search("Zzz", "all")
+
+    async def test_no_epg_data_is_not_reported_as_no_matches(self):
+        self.client.keyword_empty = True
+        self.client.epg = grouped()
+        with self.assertRaisesRegex(api.APIError, "keine EPG-Sendungen"):
+            await self.guide.search("Reise", "all")
 
     async def test_current_record_defaults_and_duplicate(self):
         # Programme is already running; schedule uses its exact original EPG ID.

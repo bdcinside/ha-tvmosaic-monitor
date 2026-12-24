@@ -1,0 +1,3 @@
+type: custom:tvmosaic-mobile-card
+grid_options:
+  columns: full

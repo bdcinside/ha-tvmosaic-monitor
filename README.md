@@ -57,7 +57,7 @@ A sortable Home Assistant flex-table-card example is in `examples/recordings-das
 
 After updating the integration and restarting Home Assistant, register this dashboard resource once under **Settings → Dashboards → Resources → Add resource** (advanced mode may be necessary):
 
-- URL: `/tvmosaic_monitor/recordings-card-0.8.4.js`
+- URL: `/tvmosaic_monitor/recordings-card-0.8.5.js`
 - Type: JavaScript module
 
 Add a manual dashboard card using [examples/management-dashboard.yaml](examples/management-dashboard.yaml):
@@ -325,3 +325,20 @@ The optional new `dashboard` mode combines recordings, Live TV, series rules and
 - Recording in progress: red; planned: blue; completed: green; live TV: teal; EPG: violet; inactive/aborted: gray. The existing recording, scheduling and streaming API behavior is unchanged.
 
 Update and restart Home Assistant. Replace the resource URL with `/tvmosaic_monitor/recordings-card-0.8.4.js` and use `type: custom:tvmosaic-recordings-card-v8`, `mode: dashboard`. Verify **Karte v0.8.4**. Actual Home Assistant mobile scroll, streaming and TV Mosaic server behavior require real-device testing.
+
+
+## Version 0.8.5: separate mobile dashboard card
+
+Use the existing desktop card without changing its YAML. Add a second, mobile-first card using [examples/mobile-dashboard.yaml](examples/mobile-dashboard.yaml):
+
+```yaml
+type: custom:tvmosaic-mobile-card
+grid_options:
+  columns: full
+```
+
+Both cards use the **same JavaScript module**: replace the old Lovelace resource with `/tvmosaic_monitor/recordings-card-0.8.5.js` after updating and restarting Home Assistant. Reload the frontend/app completely; do not register both resource URLs.
+
+The mobile card uses four large tabs (Aufnahmen, Live-TV, Serienregeln, EPG-Suche), a compact list with title, optional episode title, channel, date/time and status, and 44–52 px touch targets. Full programme and series information stays accessible via Info. Search with clear button, all existing sort keys/directions, playback (including Cast and resume), EPG single/series scheduling, stop/cancel/delete and two-step destructive confirmations all use the same implementation as the desktop card. Pagination shows 20 entries per page. Open **Auswählen** to select eligible entries individually or by page, then cancel/delete; selections are never persisted across tabs or card recreation. The storage header only shows free capacity and a compact usage indicator. The mobile UI has independent view/filter preferences, and only the active tab is polled. Optional `entry_id`, `view_id` and `player_entity` work as in the desktop card. The card version is visible at the bottom.
+
+Synthetic UI tests cover all layouts and actions; test real TV Mosaic playback, recording changes and touch behavior on your Home Assistant mobile device before relying on them.

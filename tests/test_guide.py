@@ -122,7 +122,7 @@ class GuideTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all("keywords" not in f and int(f["end_time"]) > int(f["start_time"])
                             and f["epg_short"] == "false" for f in windows))
         self.assertTrue(any(r["start"] < NOW for r in rows))  # currently running
-        self.assertEqual({c for c, _ in self.client.calls}, {"get_channels", "search_epg"})
+        self.assertEqual({c for c, _ in self.client.calls}, {"get_channels", "get_schedules", "search_epg"})
         desc, _, _ = await self.guide.search("Reise", "description")
         self.assertEqual(len(desc), 2)
         title, _, _ = await self.guide.search("Reise", "title")
@@ -168,6 +168,7 @@ class GuideTest(unittest.IsolatedAsyncioTestCase):
             await self.guide.search("Reise", "all")
 
     async def test_current_record_defaults_and_duplicate(self):
+        self.client.schedules = api.parse_xml("<schedules/>")
         # Programme is already running; schedule uses its exact original EPG ID.
         self.client.epg = grouped(("C1", [program()]))
         row = await self.guide.record("C1", "P1", NOW-30, "Der Film", False, 3, 5)
@@ -187,6 +188,7 @@ class GuideTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sum(cmd == "add_schedule" for cmd, _ in self.client.calls), 1)
 
     async def test_series_record(self):
+        self.client.schedules = api.parse_xml("<schedules/>")
         self.client.epg = grouped(("C1", [program()]))
         await self.guide.record("C1", "P1", NOW-30, "Der Film", True, 1, 15, True)
         fields = self.client.calls[-1][1]
@@ -197,6 +199,7 @@ class GuideTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fields["by_epg"].findtext("recordings_to_keep"), "0")
 
     async def test_reject_stale_lock_and_invalid_margins(self):
+        self.client.schedules = api.parse_xml("<schedules/>")
         self.client.epg = grouped(("C1", [program()]), ("C2", [program()]))
         for args in [
             ("C1", "P1", NOW-30, "Wrong title", False, 3, 5),
@@ -210,6 +213,7 @@ class GuideTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(c == "add_schedule" for c, _ in self.client.calls))
 
     async def test_reject_series_unsupported_and_existing_timer(self):
+        self.client.schedules = api.parse_xml("<schedules/>")
         self.client.epg = grouped(("C1", [program(flags="")]))
         with self.assertRaises(api.APIError):
             await self.guide.record("C1", "P1", NOW-30, "Der Film", True, 3, 5)
@@ -220,6 +224,21 @@ class GuideTest(unittest.IsolatedAsyncioTestCase):
         self.client.timers = api.parse_xml("<recordings><recording><channel_id>C1</channel_id>" + program() + "</recording></recordings>")
         with self.assertRaises(api.APIError):
             await self.guide.record("C1", "P1", NOW-30, "Der Film", False, 3, 5)
+        self.assertFalse(any(c == "add_schedule" for c, _ in self.client.calls))
+
+    async def test_active_order_without_timer_is_marked_and_blocks_repeat(self):
+        self.client.schedules = api.parse_xml(
+            '<schedules><schedule><schedule_id>order</schedule_id><active>true</active>'
+            '<by_epg><channel_id>C1</channel_id><program_id>P1</program_id><repeat>false</repeat>'
+            + program() + '</by_epg></schedule></schedules>')
+        rows, _, _ = await self.guide.search("Reise", "all")
+        self.assertTrue(next(r for r in rows if r["channel_id"] == "C1" and r["program_id"] == "P1")["scheduled"])
+        self.assertFalse(next(r for r in rows if r["channel_id"] == "C2")["scheduled"])
+        # Fresh manager simulates a restart and an empty in-memory duplicate guard.
+        fresh = guide.GuideManager(self.client)
+        self.client.epg = grouped(("C1", [program()]))
+        with self.assertRaisesRegex(api.APIError, "Aufnahmeauftrag bereits vorhanden"):
+            await fresh.record("C1", "P1", NOW-30, "Der Film", False, 3, 5)
         self.assertFalse(any(c == "add_schedule" for c, _ in self.client.calls))
 
     async def test_pause_resume_preserve_settings_and_targets(self):

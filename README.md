@@ -57,7 +57,7 @@ A sortable Home Assistant flex-table-card example is in `examples/recordings-das
 
 After updating the integration and restarting Home Assistant, register this dashboard resource once under **Settings → Dashboards → Resources → Add resource** (advanced mode may be necessary):
 
-- URL: `/tvmosaic_monitor/recordings-card-0.8.5.js`
+- URL: `/tvmosaic_monitor/recordings-card-0.8.6.js`
 - Type: JavaScript module
 
 Add a manual dashboard card using [examples/management-dashboard.yaml](examples/management-dashboard.yaml):
@@ -342,3 +342,16 @@ Both cards use the **same JavaScript module**: replace the old Lovelace resource
 The mobile card uses four large tabs (Aufnahmen, Live-TV, Serienregeln, EPG-Suche), a compact list with title, optional episode title, channel, date/time and status, and 44–52 px touch targets. Full programme and series information stays accessible via Info. Search with clear button, all existing sort keys/directions, playback (including Cast and resume), EPG single/series scheduling, stop/cancel/delete and two-step destructive confirmations all use the same implementation as the desktop card. Pagination shows 20 entries per page. Open **Auswählen** to select eligible entries individually or by page, then cancel/delete; selections are never persisted across tabs or card recreation. The storage header only shows free capacity and a compact usage indicator. The mobile UI has independent view/filter preferences, and only the active tab is polled. Optional `entry_id`, `view_id` and `player_entity` work as in the desktop card. The card version is visible at the bottom.
 
 Synthetic UI tests cover all layouts and actions; test real TV Mosaic playback, recording changes and touch behavior on your Home Assistant mobile device before relying on them.
+
+
+## Version 0.8.6: channel-specific EPG timeline
+
+The existing EPG-Suche tab in both dashboard cards (and standalone EPG mode) now starts with **Alle Sender**. Only the TV channel list is fetched on opening; a programme query across all channels still requires at least three letters or digits and explicit Search. Selecting a single channel immediately displays the chronologically ordered programme from the current broadcast onwards when the text field is empty. With a search term, the same search scopes (title, description, all) are available, restricted to the selected channel at both the TV Mosaic request and returned-data validation layers. Switching the channel retains any text; clearing the text with × returns to that channel's timeline. All channels with empty text never loads programmes.
+
+The timeline starts with a bounded 48-hour EPG window and extends as you scroll close to its end (or tap **Weitere 48 Std. laden**), up to 28 days from now and subject to the actual EPG data provided by the server. No channel tuning occurs. Overlapping programme IDs are deduplicated and stale responses cannot replace a different selected channel. A date picker jumps to a future day using the Home Assistant time zone. Sorting in timeline mode is always chronological; normal text search retains sortable columns. The channel, text, search scope, loaded timeline range and scroll position are preserved during recording actions and dashboard recreation in the same browser session. Individual and series recording use the same validated scheduling actions as before.
+
+Update and restart Home Assistant. Replace the existing resource URL with `/tvmosaic_monitor/recordings-card-0.8.6.js`, then reload the frontend. The desktop and mobile YAML card types remain unchanged. Unit tests use synthetic TV Mosaic replies; test the actual channel list, EPG windows and touch scrolling on your server/device.
+
+### Denser mobile dashboard in 0.8.6
+
+The mobile dashboard now fits its four tabs on a single row and omits the redundant default heading (a configured title is still shown). Programme rows put the title, optional episode, time, channel and meaningful status together; tap the title for full information. Playback or EPG recording is an immediate icon action, and additional actions (including recording a live programme, stopping, canceling, deleting and series rules) are disclosed by the **⋯** button. Destructive confirmations and access rules are unchanged. Only one action disclosure opens at a time; it closes when tapping outside, pressing Escape or leaving the tab. The mobile EPG sender and date controls share a row when space permits, and the same applies to text search, search scope and Search. Progress bars, multi-selection and sorting remain available. Interactive targets retain a minimum height of 44 px. Desktop layout is unchanged.

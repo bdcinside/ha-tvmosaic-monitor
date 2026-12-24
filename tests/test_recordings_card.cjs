@@ -651,6 +651,7 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
     if(msg.type==='tvmosaic_monitor/manage')return {rows:[],entry_id:'tab-server'};
     if(msg.type==='tvmosaic_monitor/playback')return {rows:[{...match,id:'live-a',channel_number:3}],epg_available:true};
     if(msg.type==='tvmosaic_monitor/series')return {rows:[],timers_available:true};
+    if(msg.action==='channels')return {channels:[{id:'C1',name:'TV 1',number:1}]};
     if(msg.action==='search')return {rows:[match],limited:false};
     if(msg.action==='record')return {acknowledged:true};
     throw Error('Unexpected request');
@@ -673,7 +674,7 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   dashboardCard.activateTab('live');assert.equal(liveTab.sortKey,'start');assert.equal(liveTab.tableScroll.scrollLeft,280);
   dashboardCard.setConfig({mode:'dashboard',cellspacing:2,view_id:'dashboardCard-test',grid_options:{columns:'full'}});
   assert.equal(dashboardCard.subcards[1],liveTab,'Equivalent HA config must not replace the child');
-  dashboardCard.activateTab('epg');assert.equal(tabCalls.length,4,'EPG must wait for search');
+  dashboardCard.activateTab('epg');await new Promise(resolve=>setImmediate(resolve));assert.equal(tabCalls.length,5,'EPG may list channels but must wait for search');assert.equal(tabCalls.at(-1).action,'channels');
   let epgInput=epgTab.shadowRoot.find(el=>el.attributes.role==='searchbox');
   epgInput.value='Reise';epgInput.dispatch('input');
   let epgScope=epgTab.shadowRoot.find(el=>el.attributes['aria-label']==='Suchbereich');
@@ -742,12 +743,23 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   assert.equal(mrec.shadowRoot.find(el=>el.className==='server-summary').textContent,'150 GiB frei');
   assert.ok(!mrec.shadowRoot.find(el=>el.textContent==='1992'));
   assert.equal(mrec.shadowRoot.find(el=>el.type==='checkbox'),undefined,'No checkboxes before explicit selection mode');
-  const mbutton=(m,text)=>m.shadowRoot.find(el=>el.tag==='button'&&el.textContent===text);
-  for(const label of ['ⓘ Info','▶ Play','Stoppen','Abbrechen','Löschen'])assert.ok(mbutton(mrec,label),label);
+  const mbutton=(m,text)=>m.shadowRoot.find(el=>el.tag==='button'&&(el.textContent===text||el.attributes['aria-label']===text));
+  const openActions=(m,title)=>mbutton(m,'Weitere Aktionen: '+title).dispatch('click');
+  for(const label of ['Info: Mobiler Film','▶ Play','Stoppen','Abbrechen','Löschen'])assert.ok(mbutton(mrec,label),label);
+  const titleButton=mbutton(mrec,'Info: Mobiler Film');let infoTitle;
+  mrec.showInfo=r=>infoTitle=r.title;titleButton.dispatch('click');assert.equal(infoTitle,'Mobiler Film');
+  const stop=mbutton(mrec,'Stoppen'),cancel=mbutton(mrec,'Abbrechen'),del=mbutton(mrec,'Löschen');
+  assert.equal(stop.parent.hidden,true);assert.equal(cancel.parent.hidden,true);assert.equal(del.parent.hidden,true);
+  assert.equal(mbutton(mrec,'▶ Play').textContent,'▶');
   const actions=[];mrec.perform=(operation,ids)=>actions.push([operation,...ids]);
-  mbutton(mrec,'Stoppen').dispatch('click');assert.deepEqual(Array.from(actions[0]),['stop','run']);
-  mbutton(mrec,'Abbrechen').dispatch('click');assert.deepEqual(Array.from(actions[1]),['cancel','p']);
-  mbutton(mrec,'Löschen').dispatch('click');assert.deepEqual(Array.from(actions[2]),['delete','a']);
+  openActions(mrec,'Aufnahme läuft');assert.equal(stop.parent.hidden,false);
+  stop.dispatch('click');assert.deepEqual(Array.from(actions[0]),['stop','run']);
+  openActions(mrec,'Mobiler Film');assert.equal(stop.parent.hidden,true);assert.equal(cancel.parent.hidden,false);
+  cancel.dispatch('click');assert.deepEqual(Array.from(actions[1]),['cancel','p']);
+  openActions(mrec,'Archiv');assert.equal(cancel.parent.hidden,true);assert.equal(del.parent.hidden,false);
+  del.dispatch('click');assert.deepEqual(Array.from(actions[2]),['delete','a']);
+  openActions(mrec,'Archiv');assert.equal(del.parent.hidden,true);
+  assert.equal(mbutton(mrec,'Weitere Aktionen: Archiv').attributes['aria-expanded'],'false');
   mbutton(mrec,'Auswählen').dispatch('click');
   assert.equal(mrec.mobileSelection,true);
   const checkbox=mrec.shadowRoot.find(el=>el.attributes['aria-label']==='Auswählen: Mobiler Film');
@@ -774,19 +786,100 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   mobile.activateTab('live');assert.equal(mrec.mobileSelection,false);assert.equal(mrec.selected.size,0);
   mlive.rows=[{id:'live',title:'Aktuelle Sendung',channel:'ZDF',start:now-10,end:now+900,duration_seconds:910,channel_id:'ch',program_id:'prog'}];mlive.render();
   let played,recordedRow;mlive.showPlayback=r=>played=r.id;mlive.showRecord=r=>recordedRow=r.id;
-  mbutton(mlive,'▶ Live').dispatch('click');mbutton(mlive,'● Record').dispatch('click');
+  mbutton(mlive,'▶ Live').dispatch('click');openActions(mlive,'Aktuelle Sendung');mbutton(mlive,'● Record').dispatch('click');
   assert.equal(played,'live');assert.equal(recordedRow,'live');
   mobile.activateTab('series');mseries.rows=[{id:'rule',title:'Serie',active:true,next_start:now+900}];mseries.render();
-  let changedRule;mseries.changeSeries=r=>changedRule=r.id;mbutton(mseries,'Deaktivieren').dispatch('click');assert.equal(changedRule,'rule');
+  let changedRule;mseries.changeSeries=r=>changedRule=r.id;openActions(mseries,'Serie');mbutton(mseries,'Deaktivieren').dispatch('click');assert.equal(changedRule,'rule');
   mobile.activateTab('epg');assert.equal(mepg.guideSearched,false);
   const mi=mepg.shadowRoot.find(el=>el.attributes.role==='searchbox');mi.value='TV';mi.dispatch('input');assert.equal(mbutton(mepg,'Suchen').disabled,true);
   mi.value='Film';mi.dispatch('input');assert.equal(mbutton(mepg,'Suchen').disabled,false);
   mepg.guideSearched=true;mepg.rows=[{id:'epg',title:'Film',start:now+100,end:now+900,channel_id:'ch',program_id:'prog',series_capable:true}];mepg.render();
   let seriesRequest;mepg.showRecord=(r,series)=>seriesRequest=[r.id,series];
-  mbutton(mepg,'Serie').dispatch('click');assert.deepEqual(seriesRequest,['epg',true]);
+  assert.equal(mbutton(mepg,'● Record').textContent,'●');openActions(mepg,'Film');mbutton(mepg,'Serie').dispatch('click');assert.deepEqual(seriesRequest,['epg',true]);
   const mcss=mrec.shadowRoot.find(el=>el.tag==='style').textContent;
   assert.ok(mcss.includes('min-height:44px'));assert.ok(mcss.includes('.mobile-list'));
+  assert.ok(mcss.includes('.mobile-list{display:grid;gap:3px'));assert.ok(mcss.includes('.mobile-action-menu[hidden]{display:none}'));
+  const dashboardStyle=mobile.shadowRoot.find(el=>el.tag==='style').textContent;assert.ok(dashboardStyle.includes('.tabs{grid-template-columns:repeat(4,minmax(0,1fr));gap:3px'));
+  assert.equal(mobile.tabs.get('series').textContent,'Serien');assert.equal(mobile.tabs.get('epg').textContent,'EPG');
   console.log('Mobile dashboard: isolated preferences and tabs, compact list paging, search and sort, large targets, per-row and batch actions, live/EPG recording and series actions verified.');
+  }
+  // Sender timeline: default All channels has no programme query, selected sender
+  // immediately loads a chronological 48h window, and scrolling extends it.
+  {
+    const clock=Math.floor(Date.now()/1000),calls=[];
+    const tv=(cid,id,start,end=start+3600)=>({id:cid+':'+id,channel_id:cid,program_id:id,
+      channel:cid==='A'?'ZDF':'Das Erste',title:'Sendung '+id,start,end,duration_seconds:end-start,series_capable:true});
+    const guideHass={config:{time_zone:'Europe/Berlin'},callWS:async req=>{
+      calls.push(req);
+      if(req.action==='channels')return {channels:[{id:'A',name:'ZDF',number:2},{id:'B',name:'Das Erste',number:1}]};
+      if(req.action==='search')return {rows:[tv('A','Treffer',clock+10),tv('B','Treffer',clock+20)],limited:false};
+      if(req.action==='browse'){
+        const start=req.start??clock-1,end=start+172800,cid=req.channel_id;
+        const rows=start<=clock?[tv(cid,'future',start+170000,start+173000),tv(cid,'current',clock-100,clock+100),tv(cid,'later',clock+300)]:
+          [tv(cid,'next-'+start,start+100),tv(cid,'future',clock+169999,clock+172999)];
+        return {rows:[...rows,tv('OTHER','wrong',start+500)],window_start:start,window_end:end,next_start:end};
+      }
+      if(req.action==='record')return {acknowledged:true};
+      throw Error('unexpected '+req.action);
+    }};
+    const flush=()=>new Promise(resolve=>setImmediate(resolve));
+    const find=(card,aria)=>card.shadowRoot.find(el=>el.attributes['aria-label']===aria);
+    const button=(card,text)=>card.shadowRoot.find(el=>el.tag==='button'&&el.textContent===text);
+    const select=(card,value)=>{const el=find(card,'Senderauswahl');el.value=value;el.dispatch('change')};
+    const timeline=new Card();timeline.setConfig({mode:'epg',view_id:'timeline-contract'});timeline.isConnected=true;timeline.hass=guideHass;
+    await flush();assert.deepEqual(calls.map(c=>c.action),['channels']);
+    assert.equal(find(timeline,'Senderauswahl').value,'');
+    assert.equal(find(timeline,'Senderauswahl').children[0].textContent,'Alle Sender');
+    assert.equal(button(timeline,'Suchen').disabled,true);
+    select(timeline,'A');await flush();
+    assert.equal(calls.at(-1).action,'browse');assert.equal(calls.at(-1).channel_id,'A');assert.equal(calls.at(-1).query,undefined);
+    assert.deepEqual(Array.from(timeline.filtered(),r=>r.program_id),['current','later','future']);
+    assert.equal(timeline.shadowRoot.find(el=>el.tag==='tbody').children.length,3);
+    const firstScroll=timeline.tableScroll;firstScroll.scrollHeight=1000;firstScroll.clientHeight=500;firstScroll.scrollTop=450;
+    firstScroll.dispatch('scroll');await flush();
+    assert.equal(calls.filter(c=>c.action==='browse').length,2);
+    assert.equal(timeline.rows.length,4,'Overlapping chunks are deduplicated and other senders excluded');
+    assert.equal(timeline.tableScroll.scrollTop,450);
+    assert.ok(button(timeline,'Weitere 48 Std. laden'));
+    const loadedUntil=timeline.guideUntil;
+    timeline.showRecord(timeline.filtered()[0]);
+    button(timeline,'Jetzt aufnehmen').dispatch('click');await flush();
+    assert.equal(timeline.guideChannel,'A');assert.equal(timeline.guideUntil,loadedUntil);
+    assert.equal(timeline.tableScroll.scrollTop,450);
+    assert.ok(calls.some(c=>c.action==='record'&&c.channel_id==='A'));
+    const restoredTimeline=new Card();restoredTimeline.setConfig({mode:'epg',view_id:'timeline-contract'});
+    assert.equal(restoredTimeline.guideChannel,'A');assert.equal(restoredTimeline.restoreGuideSearch,true);
+    restoredTimeline._hass=guideHass;await restoredTimeline.load(true);
+    assert.equal(restoredTimeline.guideUntil,loadedUntil);assert.equal(restoredTimeline.tableScroll.scrollTop,450);
+    const search=timeline.shadowRoot.find(el=>el.attributes.role==='searchbox');
+    search.value='Reise';search.dispatch('input');assert.equal(timeline.rows.length,0);await timeline.load();
+    assert.equal(calls.at(-1).action,'search');assert.equal(calls.at(-1).channel_id,'A');assert.equal(timeline.rows.length,1);
+    select(timeline,'B');await flush();assert.equal(timeline.query,'Reise');assert.equal(calls.at(-1).channel_id,'B');assert.equal(timeline.rows[0].channel_id,'B');
+    select(timeline,'');await flush();assert.equal(timeline.query,'Reise');assert.equal(calls.at(-1).channel_id,undefined);assert.equal(timeline.rows.length,2);
+    find(timeline,'Suchbegriff löschen').dispatch('click');assert.equal(timeline.query,'');assert.equal(timeline.rows.length,0);
+    const before=calls.length;await timeline.load();assert.equal(calls.length,before,'All channels never allows a blank EPG request');
+    select(timeline,'B');await flush();
+    const date=find(timeline,'Programm ab Datum');date.value=timeline.guideDateKey(clock+86400);date.dispatch('change');await flush();
+    assert.ok(calls.at(-1).start>clock);assert.equal(timeline.guideDateKey(calls.at(-1).start),date.value);
+    const search2=timeline.shadowRoot.find(el=>el.attributes.role==='searchbox');search2.value='Film';search2.dispatch('input');await timeline.load();
+    find(timeline,'Suchbegriff löschen').dispatch('click');await flush();
+    assert.equal(calls.at(-1).action,'browse');assert.equal(calls.at(-1).channel_id,'B');assert.equal(timeline.query,'');
+    // Mobile uses precisely the same sender and browse logic, without desktop state.
+    const Mobile=registry.get('tvmosaic-mobile-card');const mobileGuide=new Mobile();
+    mobileGuide.setConfig({mode:'epg',view_id:'timeline-contract'});mobileGuide.isConnected=true;mobileGuide.hass=guideHass;await flush();
+    assert.equal(mobileGuide.guideChannel,'');select(mobileGuide,'A');await flush();
+    assert.equal(mobileGuide.shadowRoot.find(el=>el.className==='mobile-list').children.length,3);
+    assert.equal(mobileGuide.shadowRoot.find(el=>el.tag==='table'),undefined);
+    // Stale read cannot replace a different selected sender.
+    let unblock;const original=mobileGuide.guide.bind(mobileGuide);
+    mobileGuide.guide=async(action,extra)=>{
+      if(action==='browse'&&extra.channel_id==='A')return new Promise(resolve=>unblock=resolve);
+      return original(action,extra);
+    };
+    const pending=mobileGuide.loadMoreGuide();select(mobileGuide,'B');await flush();
+    unblock({rows:[tv('A','stale',clock+200)],window_start:clock+172799,window_end:clock+345599,next_start:clock+345599});
+    await pending;assert.equal(mobileGuide.guideChannel,'B');assert.ok(mobileGuide.rows.every(row=>row.channel_id==='B'));
+    console.log('EPG timeline: all-sender keyword gate, sender selection, chronological bounded windows, scroll expansion, deduplication, record refresh, restored position, date jump, scoped search, clear-to-browse, stale response protection and mobile parity verified.');
   }
   console.log('Tabbed dashboard, lazy loading, persistent independent views, scroll and EPG recording state, non-disruptive refresh and colour scheme verified.');
   console.log('EPG scope, minimum search, clear X, recording margins, instant and series actions, staged rule toggle, Native MPEG-TS fallback, automatic resume, persistent cast controls, Unified Live TV, persisted category visibility, collision-safe playback, live failure isolation, and recording card: version alias, active mode, multi-selection, keyboard isolation, moved confirmation, safe cancellation, stable search, unified rows, collision-safe selection, programme info, category filters, hidden-selection safety refresh persistence, live listing, explicit playback, session release server header, storage warning thresholds top-right info closure and simplified playback defaults verified.');

@@ -225,7 +225,7 @@ async def websocket_series(hass, connection, msg):
 
 @websocket_api.websocket_command({
     vol.Required("type"): f"{DOMAIN}/guide",
-    vol.Required("action"): vol.In(("search", "record", "series_prepare", "series_confirm", "series_execute")),
+    vol.Required("action"): vol.In(("channels", "browse", "search", "record", "series_prepare", "series_confirm", "series_execute")),
     vol.Optional("entry_id"): str,
     vol.Optional("query"): vol.All(str, vol.Length(min=3, max=128)),
     vol.Optional("scope"): vol.In(("title", "description", "all")),
@@ -256,8 +256,14 @@ async def websocket_guide(hass, connection, msg):
         user, entry_id = connection.user.id, entry.entry_id
         action = msg["action"]
         result = {"entry_id": entry_id}
-        if action == "search":
-            rows, limited, fallback = await guide.search(msg.get("query"), msg.get("scope"))
+        if action == "channels":
+            result.update(channels=await guide.channels())
+        elif action == "browse":
+            rows, start, end, next_start = await guide.browse(msg.get("channel_id"), msg.get("start"))
+            result.update(rows=rows, window_start=start, window_end=end, next_start=next_start,
+                          server=server_header(coordinator))
+        elif action == "search":
+            rows, limited, fallback = await guide.search(msg.get("query"), msg.get("scope"), msg.get("channel_id"))
             result.update(rows=rows, limited=limited, fallback=fallback, server=server_header(coordinator))
         elif action == "record":
             if not all(key in msg for key in ("channel_id", "program_id", "start", "title")):
@@ -347,6 +353,7 @@ async def async_setup_management(hass):
         StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.3.js", str(Path(__file__).parent / "recordings-card.js"), False),
         StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.4.js", str(Path(__file__).parent / "recordings-card.js"), False),
         StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.5.js", str(Path(__file__).parent / "recordings-card.js"), False),
+        StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.6.js", str(Path(__file__).parent / "recordings-card.js"), False),
         StaticPathConfig(f"/{DOMAIN}/hls-light-1.6.13.js", str(Path(__file__).parent / "vendor" / "hls-light-1.6.13.js"), True),
         StaticPathConfig(f"/{DOMAIN}/mpegts-1.8.2.js", str(Path(__file__).parent / "vendor" / "mpegts-1.8.2.js"), True),
     ])

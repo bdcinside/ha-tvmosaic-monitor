@@ -103,6 +103,59 @@ class GuideTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.client.calls[-1][1]["keywords"], 'Reise')
         self.assertFalse(fallback)
 
+    async def test_channels_and_sender_filtered_search(self):
+        channels = await self.guide.channels()
+        self.assertEqual([(r["id"], r["name"]) for r in channels], [("C1", "TV 1"), ("C2", "TV 2")])
+        self.assertEqual([cmd for cmd, _ in self.client.calls], ["get_channels"])
+        rows, _, fallback = await self.guide.search("Reise", "all", "C1")
+        self.assertEqual({row["channel_id"] for row in rows}, {"C1"})
+        self.assertFalse(fallback)
+        self.assertEqual(self.client.calls[-1][1]["channels_ids"].findtext("channel_id"), "C1")
+        self.client.keyword_empty = True
+        self.client.window_oversize = True
+        rows, _, fallback = await self.guide.search("Reise", "all", "C1")
+        self.assertEqual({row["channel_id"] for row in rows}, {"C1"})
+        self.assertTrue(fallback)
+        for cmd, fields in self.client.calls:
+            if cmd == "search_epg":
+                self.assertEqual(fields["channels_ids"].findtext("channel_id"), "C1")
+        with self.assertRaises(api.APIError):
+            await self.guide.search("Reise", "all", "R")
+
+    async def test_browse_current_programme_paging_and_overlap(self):
+        future = NOW + 48 * 3600
+        self.client.epg = grouped(("C1", [program(), program("P2", "Zukunft", NOW+100),
+                                           program("Cross", "Über Mitternacht", future-1800),
+                                           program("After", "Danach", future+1800),
+                                           program("Expired", "Vorbei", NOW-4000), program()]),
+                                  ("C2", [program()]), ("R", [program()]))
+        rows, start, end, cursor = await self.guide.browse("C1")
+        self.assertEqual(end-start, 48*3600)
+        self.assertEqual(cursor, end)
+        self.assertEqual([r["program_id"] for r in rows], ["P1", "P2", "Cross"])
+        self.assertTrue(rows[0]["start"] < NOW < rows[0]["end"])
+        self.assertTrue(all(r["channel_id"] == "C1" for r in rows))
+        next_rows, start2, end2, cursor2 = await self.guide.browse("C1", cursor)
+        self.assertEqual(start2, cursor)
+        self.assertEqual(end2-start2, 48*3600)
+        self.assertEqual([r["program_id"] for r in next_rows], ["Cross", "After"])
+        self.assertEqual(cursor2, end2)
+        requests = [fields for cmd, fields in self.client.calls if cmd == "search_epg"]
+        self.assertTrue(all("keywords" not in f and f["channels_ids"].findtext("channel_id")=="C1" for f in requests))
+        self.assertEqual({cmd for cmd, _ in self.client.calls}, {"get_channels", "get_schedules", "search_epg"})
+
+    async def test_browse_invalid_channel_and_bounded_horizon(self):
+        for sender in ("", None, "R", "unknown"):
+            with self.assertRaises(api.APIError):
+                await self.guide.browse(sender)
+        with self.assertRaises(api.APIError):
+            await self.guide.browse("C1", NOW+29*86400)
+        self.client.epg = grouped()
+        rows, start, end, cursor = await self.guide.browse("C1", NOW+27*86400)
+        self.assertEqual(rows, [])
+        self.assertIsNone(cursor)
+        self.assertLessEqual(end-start, 86401)
+
     async def test_response_limit(self):
         self.client.oversize = True
         _, limited, fallback = await self.guide.search("Reise", "all")

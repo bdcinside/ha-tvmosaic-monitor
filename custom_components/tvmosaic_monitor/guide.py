@@ -18,6 +18,7 @@ from .api import (
 GUIDE_LIMIT = 1000
 GUIDE_FALLBACK_DAYS = 28
 GUIDE_WINDOW = 24 * 3600
+GUIDE_BROWSE_WINDOW = 48 * 3600
 GUIDE_TIMEOUT = 45
 MAX_MARGIN = 120
 KEEP_VALUES = (0, 1, 2, 3, 4, 5, 6, 7, 10)
@@ -68,11 +69,14 @@ def guide_row(channel, program):
     }
 
 
-def parse_guide(channels, epg, query, scope, now, limit=GUIDE_LIMIT):
+def parse_guide(channels, epg, query, scope, now, limit=GUIDE_LIMIT,
+                channel_id=None, window_start=None, window_end=None):
     names, q = channel_index(channels), comparable(query)
     rows, seen, raw_count = [], set(), 0
     for group in epg.findall("channel_epg"):
         cid = group.findtext("channel_id")
+        if channel_id is not None and cid != channel_id:
+            continue
         for program in group.findall("dvblink_epg/program"):
             raw_count += 1
             if cid not in names:
@@ -81,11 +85,14 @@ def parse_guide(channels, epg, query, scope, now, limit=GUIDE_LIMIT):
             # reads all programmes in a window, not just keyword hits.
             title = comparable(program.findtext("name"))
             desc = comparable("\n".join(description_lines(program))) if scope != "title" else ""
-            if not ((scope in ("title", "all") and q in title) or
+            if query is not None and not ((scope in ("title", "all") and q in title) or
                     (scope in ("description", "all") and q in desc)):
                 continue
             row = guide_row(names[cid], program)
             if row is None or row["end"] <= now or row["id"] in seen:
+                continue
+            if ((window_start is not None and row["end"] <= window_start) or
+                    (window_end is not None and row["start"] >= window_end)):
                 continue
             rows.append(row)
             seen.add(row["id"])
@@ -182,7 +189,58 @@ class GuideManager:
         self.search_lock = asyncio.Lock()
         self.recent = {}
 
-    async def search(self, query, scope):
+    @staticmethod
+    def channel_filter(channel_id):
+        if channel_id is None:
+            return {}
+        ids = ET.Element("channels_ids")
+        ET.SubElement(ids, "channel_id").text = channel_id
+        return {"channels_ids": ids}
+
+    async def channels(self):
+        channels = channel_index(await self.client.request("get_channels"))
+        rows = [{"id": cid, "name": c.findtext("channel_name") or cid,
+                 "number": number(c.findtext("channel_number"))}
+                for cid, c in channels.items()]
+        return sorted(rows, key=lambda r: (r["number"] is None, r["number"] or 0, r["name"].casefold(), r["id"]))
+
+    async def browse(self, channel_id, start=None):
+        """One selected TV sender; bounded 48h window, no write or tuning."""
+        if not isinstance(channel_id, str) or not channel_id:
+            raise APIError("Einen TV-Sender auswählen.")
+        now = int(time.time())
+        horizon = now + GUIDE_FALLBACK_DAYS * 86400
+        if start is not None and (type(start) is not int or start >= horizon):
+            raise APIError("Programmübersicht ist auf die nächsten 28 Tage begrenzt.")
+        start = max(now - 1, start if start is not None else now - 1)
+        end = min(start + GUIDE_BROWSE_WINDOW, horizon)
+        async with self.search_lock:
+            channels = await self.client.request("get_channels")
+            if channel_id not in channel_index(channels):
+                raise APIError("Der ausgewählte TV-Sender ist nicht verfügbar.")
+            try:
+                keys = active_epg_schedule_keys(await self.client.request("get_schedules"))
+            except AuthError:
+                raise
+            except APIError:
+                keys = None
+            rows = {}
+            try:
+                async with asyncio.timeout(GUIDE_TIMEOUT):
+                    async for epg in self.read_window(start, end, channel_id):
+                        matches, _ = parse_guide(channels, epg, None, "all", now, GUIDE_LIMIT + 1,
+                                                 channel_id, start, end)
+                        for row in matches:
+                            rows[row["id"]] = row
+                        if len(rows) > GUIDE_LIMIT:
+                            raise APIError("Zu viele Sendungen in diesem Zeitfenster.")
+            except TimeoutError as exc:
+                raise APIError("Programmübersicht konnte nicht vollständig geladen werden.") from exc
+            ordered = sorted(rows.values(), key=lambda r: (r["start"], r["id"]))
+            self.mark_scheduled(ordered, keys)
+            return ordered, start, end, end if end < horizon else None
+
+    async def search(self, query, scope, channel_id=None):
         query = search_term(query)
         if scope not in ("title", "description", "all"):
             raise APIError("Ungültiger Suchbereich.")
@@ -198,11 +256,15 @@ class GuideManager:
                 raise
             except APIError:
                 keys = None  # Search remains available; recording preflight still requires schedules.
-            if not channel_index(channels):
+            known = channel_index(channels)
+            if not known:
                 raise APIError("Keine TV-Sender für die EPG-Suche verfügbar.")
+            if channel_id is not None and channel_id not in known:
+                raise APIError("Der ausgewählte TV-Sender ist nicht verfügbar.")
             fields = {
                 "keywords": keywords, "start_time": str(now - 1), "end_time": "-1",
                 "epg_short": "false", "requested_count": str(GUIDE_LIMIT + 1),
+                **self.channel_filter(channel_id),
             }
             reduced = False
             try:
@@ -213,7 +275,7 @@ class GuideManager:
                     fields["requested_count"] = "251"
                     epg = await self.client.request("search_epg", **fields)
                 rows, limited = parse_guide(channels, epg, query, scope, now,
-                                            250 if reduced else GUIDE_LIMIT)
+                                            250 if reduced else GUIDE_LIMIT, channel_id)
                 if rows:
                     self.mark_scheduled(rows, keys)
                     return rows, limited or reduced, False
@@ -223,7 +285,7 @@ class GuideManager:
                 # The CE server can reject keyword searches even when normal
                 # time-window EPG reads work. Try the read-only path below.
                 pass
-            rows, limited, fallback = await self.search_windows(channels, query, scope, now)
+            rows, limited, fallback = await self.search_windows(channels, query, scope, now, channel_id)
             self.mark_scheduled(rows, keys)
             return rows, limited, fallback
 
@@ -234,40 +296,42 @@ class GuideManager:
                 if has_epg_schedule(keys, row):
                     row["scheduled"] = True
 
-    async def read_window(self, start, end):
+    async def read_window(self, start, end, channel_id=None):
         # The regular EPG path does not rely on keyword indexing or unbounded
         # end_time. Subdivide large responses rather than discarding descriptions.
         try:
             yield await self.client.request(
                 "search_epg", start_time=str(start), end_time=str(end),
-                epg_short="false",
+                epg_short="false", **self.channel_filter(channel_id),
             )
         except ResponseTooLarge:
             if end - start <= 3600:
                 raise
             middle = (start + end) // 2
-            async for epg in self.read_window(start, middle):
+            async for epg in self.read_window(start, middle, channel_id):
                 yield epg
-            async for epg in self.read_window(middle, end):
+            async for epg in self.read_window(middle, end, channel_id):
                 yield epg
 
-    async def search_windows(self, channels, query, scope, now):
+    async def search_windows(self, channels, query, scope, now, channel_id=None):
         """Read a bounded 28-day guide and filter locally; do not hide failures."""
         rows, has_epg, limited = {}, False, False
         start = now - 1
         end = start + GUIDE_FALLBACK_DAYS * 86400
         known = channel_index(channels)
+        if channel_id is not None:
+            known = {channel_id: known[channel_id]}
         try:
             async with asyncio.timeout(GUIDE_TIMEOUT):
                 while start < end:
                     stop = min(start + GUIDE_WINDOW, end)
-                    async for epg in self.read_window(start, stop):
+                    async for epg in self.read_window(start, stop, channel_id):
                         has_epg |= any(
                             group.findtext("channel_id") in known and
                             group.find("dvblink_epg/program") is not None
                             for group in epg.findall("channel_epg")
                         )
-                        matches, _ = parse_guide(channels, epg, query, scope, now, GUIDE_LIMIT + 1)
+                        matches, _ = parse_guide(channels, epg, query, scope, now, GUIDE_LIMIT + 1, channel_id)
                         for row in matches:
                             rows[row["id"]] = row
                         if len(rows) > GUIDE_LIMIT:

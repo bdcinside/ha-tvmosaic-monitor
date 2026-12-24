@@ -39,8 +39,8 @@ class CastTest(unittest.IsolatedAsyncioTestCase):
         async def invoke(entity,action,data,user):
             self.commands.append((entity,action,data,user))
         self.manager=cast.CastController(self.store,self.states.get,lambda:set(self.states),invoke,lambda:"http://192.168.2.1:8123")
-    async def start(self,kind="recording",resume=False):
-        result=await self.manager.start(self.client,"u","e","media_player.tv",kind,"r" if kind=="recording" else "channel","Test",720,resume)
+    async def start(self,kind="recording",resume=False,replace=False):
+        result=await self.manager.start(self.client,"u","e","media_player.tv",kind,"r" if kind=="recording" else "channel","Test",720,resume,replace)
         return self.manager.active["media_player.tv"],result
     def matching(self,c,pos=10,status="playing"):
         self.states[c.entity]=state(status,media_content_id=c.url,media_position=pos,media_duration=3600,supported_features=4096|1|2|4,volume_level=.5)
@@ -121,6 +121,69 @@ class CastTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.commands,[])
         self.assertEqual(self.store.sessions,{})
         self.assertRaises(api.APIError,cast.reachable_cast_url,"http://homeassistant.local:8123","/api/tvmosaic_monitor/playback/xx/yy")
+    async def test_confirmed_external_replacement_uses_load_without_stop(self):
+        self.states["media_player.tv"]=state("paused",media_content_id="other",media_position=900)
+        self.assertTrue(self.manager.listing("u","e")["players"][0]["busy"])
+        c,_=await self.start(replace=True)
+        self.assertEqual([x[1] for x in self.commands],["play_media"])
+        self.assertEqual(self.commands[-1][2]["media_content_id"],c.url)
+        self.assertEqual(self.remote_position,0)
+    async def test_managed_recording_replacement_saves_current_position_and_releases(self):
+        old,_=await self.start()
+        self.matching(old,25)
+        await self.manager.poll()
+        self.matching(old,43)
+        with self.assertRaises(api.APIError):
+            await self.start()
+        new,_=await self.start(resume=True,replace=True)
+        self.assertNotEqual(old.session.token,new.session.token)
+        self.assertNotIn(old.session.token,self.store.sessions)
+        self.assertEqual(self.remote_position,43)
+        self.assertEqual(new.resume_target,43)
+        self.assertEqual([x[1] for x in self.commands],["play_media","media_stop","play_media"])
+        self.assertNotIn("stop_recording",[x[0] for x in self.calls])
+        with self.assertRaises(api.APIError):
+            await self.manager.control("u","e",old.session.token,"stop")
+    async def test_live_replacement_releases_tuner_before_opening_new_one(self):
+        old,_=await self.start("live")
+        self.matching(old)
+        old_client=old.session.client_id
+        new,_=await self.start("live",replace=True)
+        self.assertNotEqual(old_client,new.session.client_id)
+        commands=[c[0] for c in self.calls]
+        self.assertLess(commands.index("stop_channel"),len(commands)-1-commands[::-1].index("play_channel"))
+        self.assertIn(("stop_channel",{"client_id":old_client}),self.calls)
+        self.assertNotIn(old.session.token,self.store.sessions)
+    async def test_replacement_does_not_stop_or_save_unrelated_external_content(self):
+        old,_=await self.start()
+        self.matching(old,25)
+        await self.manager.poll()
+        self.states[old.entity]=state("playing",media_content_id="external",media_position=900)
+        new,_=await self.start(replace=True)
+        self.assertNotIn(old.session.token,self.store.sessions)
+        self.assertIn(new.session.token,self.store.sessions)
+        self.assertEqual(self.remote_position,25)
+        self.assertEqual([x[1] for x in self.commands],["play_media","play_media"])
+    async def test_rejected_load_does_not_stop_unrelated_content_or_leak_live_tuner(self):
+        self.states["media_player.tv"]=state("playing",media_content_id="external")
+        async def fail(entity,action,data,user):
+            self.commands.append((entity,action,data,user))
+            raise RuntimeError("rejected")
+        self.manager.invoke=fail
+        with self.assertRaises(api.APIError):
+            await self.start("live",replace=True)
+        self.assertEqual([x[1] for x in self.commands],["play_media"])
+        self.assertEqual(self.store.sessions,{})
+        self.assertEqual(self.manager.active,{})
+        self.assertIn("stop_channel",[c[0] for c in self.calls])
+    async def test_invalid_base_url_does_not_interrupt_previous_stream(self):
+        old,_=await self.start("live")
+        self.matching(old)
+        self.manager.base_url=lambda:"http://homeassistant.local:8123"
+        with self.assertRaises(api.APIError):
+            await self.start("live",replace=True)
+        self.assertIs(self.manager.active[old.entity],old)
+        self.assertEqual([x[1] for x in self.commands],["play_media"])
     async def test_cors_is_scoped_to_cast(self):
         result=await self.store.open(self.client,"u","e","recording","r","native")
         session=self.store.owned(result["session"],"u","e")

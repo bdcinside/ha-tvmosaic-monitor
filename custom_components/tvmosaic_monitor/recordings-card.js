@@ -1,5 +1,5 @@
 /* TV Mosaic recording manager. Native playback uses a locally bundled library. */
-const TVMOSAIC_CARD_VERSION = "0.8.6";
+const TVMOSAIC_CARD_VERSION = "0.8.7";
 let TVMOSAIC_MPEGTS_PROMISE, TVMOSAIC_HLS_PROMISE;
 const TVMOSAIC_CARD_TAG = "tvmosaic-recordings-card-v8";
 const TVMOSAIC_MOBILE_TAG = "tvmosaic-mobile-card";
@@ -930,6 +930,9 @@ class TVMosaicRecordingsCard extends HTMLElement {
     const externalBox=this.element('div',undefined,'external-box');
     const actions=this.element('div',undefined,'play-actions'),castPicker=this.element('div',undefined,'play-controls');
     const castTarget=this.element('select');castTarget.setAttribute('aria-label','Google-Cast-Gerät');castPicker.hidden=true;
+    const castReplace=this.element('input');castReplace.type='checkbox';castReplace.checked=false;
+    const castConfirm=this.element('label',undefined,'cast-replace');castConfirm.append(castReplace,this.element('span','Vorhandene Wiedergabe ersetzen'));castConfirm.hidden=true;
+    let castPlayers=[];
     let closed=false,pending=false,run=null,fallbackUsed=false,showRemoteAfter=false;
     const cleanup=async()=>{closed=true;if(run)await dispose(run,true);this.playSession=null};
     this.localPlaybackCleanup=cleanup;
@@ -1162,28 +1165,47 @@ class TVMosaicRecordingsCard extends HTMLElement {
     quality.addEventListener('change',()=>appHint.textContent='Direkt in Home Assistant · '+quality.value+'p');
     const castButton=this.button('▣ Auf Fernseher',async()=>{
       if(pending||run||!alive())return;
-      pending=true;castPicker.hidden=false;castTarget.replaceChildren();
+      pending=true;castPicker.hidden=false;castTarget.replaceChildren();castPlayers=[];castReplace.checked=false;updateCastSelection();
       try{
-        const reply=await this.media('cast_list');
-        const available=(reply.players||[]).filter(p=>!['unavailable','unknown'].includes(p.state));
-        for(const p of available){const option=this.element('option',p.name+(p.busy?' (belegt)':''));option.value=p.entity_id;option.disabled=p.busy;castTarget.append(option)}
-        castTarget.value=available.find(p=>!p.busy)?.entity_id||'';
-        castGo.disabled=!castTarget.value;
-        state.textContent=available.length?'Fernseher auswählen.':'Keine Google-Cast-Geräte gefunden. Google Cast in HA einrichten.';
-      }catch(e){state.textContent='Google Cast nicht verfügbar: '+(e.message||e);castGo.disabled=true}
-      finally{pending=false}
+        await loadCastPlayers();
+        state.textContent=castPlayers.length?'Fernseher auswählen.':'Keine Google-Cast-Geräte gefunden. Google Cast in HA einrichten.';
+      }catch(e){state.textContent='Google Cast nicht verfügbar: '+(e.message||e)}
+      finally{pending=false;updateCastSelection()}
     });castButton.className='play-primary play-native';
     const castGo=this.button('Start',async()=>{
       if(pending||run||!castTarget.value||!alive())return;
-      pending=true;castGo.disabled=true;state.textContent='TV-Wiedergabe wird gestartet …';
+      const selected=castPlayers.find(p=>p.entity_id===castTarget.value);
+      if(!selected||(selected.busy&&!castReplace.checked))return;
+      const replace=!!(selected.busy&&castReplace.checked);
+      pending=true;updateCastSelection();state.textContent=replace?'Fernseher wird übernommen …':'TV-Wiedergabe wird gestartet …';
       try{
-        await this.media('cast_start',{kind:isLive?'live':'recording',ids:[row.id],player:castTarget.value,title:String(row.title||'TV Mosaic').slice(0,256),height:Number(quality.value),resume:resume.checked});
+        await this.media('cast_start',{kind:isLive?'live':'recording',ids:[row.id],player:selected.entity_id,title:String(row.title||'TV Mosaic').slice(0,256),height:Number(quality.value),resume:resume.checked,replace});
         if(alive()){showRemoteAfter=true;dialog.close()}
-      }catch(e){if(alive())state.textContent='Fernseher: '+(e.message||e)}
-      finally{pending=false;castGo.disabled=false}
+      }catch(e){if(alive()){
+        state.textContent='Fernseher: '+(e.message||e);
+        // A receiver may have become busy after selection. Reload its status;
+        // the user must explicitly confirm again. Never retry a LOAD silently.
+        castReplace.checked=false;
+        try{await loadCastPlayers(selected.entity_id)}catch(_){castPlayers=[];castTarget.replaceChildren()}
+      }}
+      finally{pending=false;updateCastSelection()}
     },true);
-    castTarget.addEventListener('change',()=>castGo.disabled=!castTarget.value);
-    castPicker.append(castTarget,castGo);
+    const updateCastSelection=()=>{
+      const selected=castPlayers.find(p=>p.entity_id===castTarget.value),busy=!!selected?.busy;
+      castConfirm.hidden=!busy;castReplace.disabled=pending;
+      castGo.disabled=pending||!selected||(busy&&!castReplace.checked);
+      castGo.textContent=busy?'Übernehmen & starten':'Start';castTarget.disabled=pending;
+    };
+    const loadCastPlayers=async(preferred)=>{
+      const reply=await this.media('cast_list');
+      castPlayers=(reply.players||[]).filter(p=>!['unavailable','unknown'].includes(p.state));
+      castTarget.replaceChildren();castReplace.checked=false;
+      for(const p of castPlayers){const option=this.element('option',p.name+(p.busy?' (belegt)':''));option.value=p.entity_id;castTarget.append(option)}
+      castTarget.value=castPlayers.find(p=>p.entity_id===preferred)?.entity_id||castPlayers.find(p=>!p.busy)?.entity_id||castPlayers[0]?.entity_id||'';
+    };
+    castTarget.addEventListener('change',()=>{castReplace.checked=false;updateCastSelection()});
+    castReplace.addEventListener('change',updateCastSelection);
+    castPicker.append(castTarget,castConfirm,castGo);
     const castChoice=this.element('div',undefined,'play-choice');castChoice.append(castButton,this.element('div','Google Cast · HLS','muted'));
     const vlc=this.button('▶ VLC',()=>start('native','vlc'));vlc.className='play-primary play-native';
     const vlcChoice=this.element('div',undefined,'play-choice');vlcChoice.append(vlc,this.element('div','Extern · Originalqualität','muted'));
@@ -1467,25 +1489,33 @@ class TVMosaicRecordingsCard extends HTMLElement {
       const item=this.element('div',undefined,'mobile-row kind-'+colour+(this.guideNow(r)?' guide-now':''));
       item.setAttribute('role','listitem');
       const top=this.element('div',undefined,'mobile-row-top');
-      const title=r.title||r.channel||'Ohne Titel';
+      const channel=typeof r.channel==='string'?r.channel.trim():'';
+      const title=r.title||channel||'Ohne Titel';
+      const spokenTitle=channel&&channel!==title?channel+' – '+title:title;
       const actionSource=this.element('div');
       if(!this.mobileSelection)this.appendRowActions(actionSource,r);
       const buttons=Array.from(actionSource.children);
       const info=buttons.shift();
       const text=info||this.element('div');
-      text.className='mobile-row-text'+(info?' mobile-info-button':'');
-      if(info){info.textContent='';info.setAttribute('aria-label','Info: '+title);info.title='Sendungsinformationen: '+title}
+      text.className='mobile-row-text'+(info?' mobile-info-button':'')+(channel?' mobile-has-channel':'');
+      if(info){info.textContent='';info.setAttribute('aria-label','Info: '+spokenTitle);info.title='Sendungsinformationen: '+spokenTitle}
       const titleLine=this.element('div',title,'mobile-title');
-      if(r.episode_title&&r.episode_title!==title)titleLine.append(this.element('span',' · '+r.episode_title,'mobile-episode'));
-      text.append(titleLine);
       const when=this.series?(r.next_start!=null?'Nächste: '+this.mobileDate(r.next_start):''):this.live?[this.mobileDate(r.start,true),this.mobileDate(r.end,true)].filter(Boolean).join(' – '):this.mobileDate(r.start);
       const rowStatus=this.status(r);
       const status=r.locked?'Gesperrt':this.guideNow(r)?(rowStatus==='Live'?'Läuft gerade':'Läuft gerade · '+rowStatus):kind!=='live'&&!(kind==='epg'&&rowStatus==='Vorschau')?rowStatus:'';
-      const meta=this.element('div',undefined,'mobile-meta');
-      // Keep time and status on the same line whenever space permits.
-      for(const value of [when,r.channel])if(value)meta.append(this.element('span',value,'mobile-meta-part'));
+      const meta=this.element('div',undefined,'mobile-meta'+(channel?' mobile-channel-line':''));
+      // Identify the sender first. Keep time/status on that line where possible;
+      // the programme title comes immediately below, without an extra episode line.
+      if(channel)meta.append(this.element('span',channel,'mobile-channel'));
+      if(when)meta.append(this.element('span',when,'mobile-meta-part'));
       if(status)meta.append(this.element('span',status,'mobile-meta-part mobile-status'));
-      if(meta.children.length)text.append(meta);
+      if(channel){
+        text.append(meta);
+        if(title!==channel)text.append(titleLine);
+      }else{
+        text.append(titleLine);
+        if(meta.children.length)text.append(meta);
+      }
       if(['archive','active','live'].includes(kind)){
         const progress=this.element('div',undefined,'mobile-progress');progress.setAttribute('data-progress-id',this.rowKey(r));this.progressCell(progress,r);text.append(progress);
       }
@@ -1583,6 +1613,8 @@ class TVMosaicRecordingsCard extends HTMLElement {
       .cast-control-box progress,.cast-control-box input[type=range]{width:100%;accent-color:var(--primary-color)}
       .cast-control-box progress{height:8px}.cast-control-box input[type=range]{box-sizing:border-box;padding:0;border:0}
       .play-controls label{margin:0}
+      .cast-replace{flex-basis:100%;display:flex;align-items:center;gap:8px;min-height:44px;color:var(--primary-text-color)}
+      .cast-replace[hidden]{display:none}
       .play-controls select{font:inherit;background:var(--card-background-color,#fff);color:var(--primary-text-color);border:1px solid var(--divider-color);border-radius:6px;padding:4px}
       .player-dialog label{display:flex;gap:6px;align-items:center;margin:8px 0}
       .player-dialog label input{padding:0}
@@ -1666,8 +1698,10 @@ class TVMosaicRecordingsCard extends HTMLElement {
         .mobile-row-top{display:flex;align-items:center;gap:4px}.mobile-row-text{min-width:0;flex:1;display:block;text-align:start}
         button.mobile-info-button{border:0;border-radius:4px;background:none;padding:0 2px;min-height:44px;min-width:0;display:block;text-align:start;color:var(--primary-text-color);line-height:1.15}
         .mobile-title{font-size:.91rem;line-height:1.18;font-weight:650;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-        .mobile-episode{font-size:.78rem;font-weight:400;color:var(--secondary-text-color)}
+        .mobile-has-channel .mobile-title{font-weight:550}
+        .mobile-channel{font-size:.88rem;font-weight:700;line-height:1.18;color:var(--row-color,var(--primary-text-color));max-width:100%;min-width:0;overflow-wrap:anywhere}
         .mobile-meta{display:flex;flex-wrap:wrap;gap:0 5px;font-size:.74rem;line-height:1.2;color:var(--secondary-text-color);margin-top:2px}
+        .mobile-meta.mobile-channel-line{align-items:baseline;margin-top:0;margin-bottom:2px}
         .mobile-meta-part{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
         .mobile-status{color:var(--row-color);font-weight:600}
         .mobile-actions{display:flex;align-items:center;gap:3px;flex-shrink:0}

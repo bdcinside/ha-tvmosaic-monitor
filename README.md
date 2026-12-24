@@ -1,5 +1,7 @@
 # TV Mosaic Monitor
 
+<img src="custom_components/tvmosaic_monitor/brand/icon.png" alt="TV Mosaic Monitor integration icon" width="96">
+
 TVMosaic server monitoring integration for Home Assistant. Custom integration for TV Mosaic CE. Monitoring is read-only. Explicit EPG refresh, administrator-only two-stage recording management, native and transcoded playback, and Google Cast playback are available. EPG-based recordings can be explicitly scheduled and recurring recording rules can be activated/deactivated. No tuner configuration or global server settings are changed.
 
 ## ⚠️ Experimental software / Proof of Concept
@@ -57,7 +59,7 @@ A sortable Home Assistant flex-table-card example is in `examples/recordings-das
 
 After updating the integration and restarting Home Assistant, register this dashboard resource once under **Settings → Dashboards → Resources → Add resource** (advanced mode may be necessary):
 
-- URL: `/tvmosaic_monitor/recordings-card-0.8.6.js`
+- URL: `/tvmosaic_monitor/recordings-card-0.8.7.js`
 - Type: JavaScript module
 
 Add a manual dashboard card using [examples/management-dashboard.yaml](examples/management-dashboard.yaml):
@@ -264,7 +266,7 @@ The playback dialog offers three explicit choices:
 
 For completed recordings, the embedded player reads the server resume position and attempts to seek there if requested. While playback is active, it saves the position approximately every 30 seconds, on pause/seek and when the dialog is closed. Automatic saving requires a usable recording timeline and a confirmed resume seek. A position changed by another player is detected and automatic saving stops rather than blindly overwriting it. The upstream API does not provide atomic compare-and-swap, so this protection is best effort. A force-closed app may lose the last interval. Direct external playback links cannot reliably report position back. Live TV and unfinished recordings do not write resume positions.
 
-Cast sessions are owned by the integration, not the phone's browser. Closing the frontend or the remote dialog leaves the TV playing. Reopen **TV-Wiedergabe** in the unified table to see and control your active sessions (pause/resume, seek where available, volume, stop playback). When the receiver reports a confirmed recording playback position, the backend saves it automatically; missing or uncertain positions are not guessed. The integration does not take over a busy receiver or control a different stream started on it. The stop button stops only the managed playback, not any recording. Sessions expire after a maximum of 12 hours and do not survive a Home Assistant restart.
+Cast sessions are owned by the integration, not the phone's browser. Closing the frontend or the remote dialog leaves the TV playing. Reopen **TV-Wiedergabe** in the unified table to see and control your active sessions (pause/resume, seek where available, volume, stop playback). When the receiver reports a confirmed recording playback position, the backend saves it automatically; missing or uncertain positions are not guessed. Since 0.8.7 a busy receiver can be selected and explicitly taken over (see below); the ordinary remote controls still never control a different stream started on it. The stop button stops only the managed playback, not any recording. Sessions expire after a maximum of 12 hours and do not survive a Home Assistant restart.
 
 The existing unified and series card YAML remains unchanged. Update the integration, restart Home Assistant and change the module resource to `/tvmosaic_monitor/recordings-card.js?v=0.7.0`. The native loader, HLS fallback, synchronization safeguards and Cast session lifecycle have synthetic tests. Actual browser codec compatibility, seeking, resume write-back and Cast streaming still require validation on a real TV Mosaic/HA installation and receiver. Begin with a disposable recording and, for Live TV, an available tuner.
 
@@ -355,3 +357,11 @@ Update and restart Home Assistant. Replace the existing resource URL with `/tvmo
 ### Denser mobile dashboard in 0.8.6
 
 The mobile dashboard now fits its four tabs on a single row and omits the redundant default heading (a configured title is still shown). Programme rows put the title, optional episode, time, channel and meaningful status together; tap the title for full information. Playback or EPG recording is an immediate icon action, and additional actions (including recording a live programme, stopping, canceling, deleting and series rules) are disclosed by the **⋯** button. Destructive confirmations and access rules are unchanged. Only one action disclosure opens at a time; it closes when tapping outside, pressing Escape or leaving the tab. The mobile EPG sender and date controls share a row when space permits, and the same applies to text search, search scope and Search. Progress bars, multi-selection and sorting remain available. Interactive targets retain a minimum height of 44 px. Desktop layout is unchanged.
+
+## Version 0.8.7: channel-first mobile cards, integration icon and explicit Cast takeover
+
+For mobile rows with a known TV channel, the channel name now leads the top line, followed by time/status when space permits. The programme title appears immediately underneath. The episode subtitle is omitted from the compact list but remains available in the programme information dialog and in the existing search. Rows without a known channel retain the title-first fallback; identical channel and title labels are not duplicated. Desktop tables, scheduling, playback, and touch target sizes are unchanged. Replace the JavaScript resource with `/tvmosaic_monitor/recordings-card-0.8.7.js` after updating and restarting Home Assistant. Existing YAML configurations remain valid.
+
+The independent integration now ships its own purple EPG/timeline icon in `custom_components/tvmosaic_monitor/brand/`, including a high-resolution variant. Home Assistant 2026.3 and newer can display these local assets automatically; no additional configuration or official TV Mosaic or Home Assistant branding is used.
+
+**Google Cast:** a reachable busy receiver stays selectable and is marked **(belegt)**. A user must tick **Vorhandene Wiedergabe ersetzen** and select **Übernehmen & starten** to authorize interruption. Free receivers remain the default selection and start normally. If the receiver becomes busy after selection, its state is refreshed and confirmation is requested; the backend rejects unconfirmed replacement. On replacing a managed session, the current confirmed recording position is saved when possible and the old playback session/tuner is released before opening the new one. On an external/local stream, the integration requests a new Cast load without issuing a separate stop command. The device may still reject takeover of a local application; this must be validated on the real receiver. A failed new stream does not automatically restore the previous managed stream. Existing recordings and recording schedules are not changed.

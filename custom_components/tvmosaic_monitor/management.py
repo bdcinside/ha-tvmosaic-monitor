@@ -126,6 +126,7 @@ async def websocket_manage(hass, connection, msg):
     vol.Optional("position"): vol.All(int, vol.Range(min=1, max=86400)),
     vol.Optional("sync", default=False): bool,
     vol.Optional("resume", default=True): bool,
+    vol.Optional("replace", default=False): bool,
     vol.Optional("player"): vol.All(str, vol.Length(min=1,max=255)),
     vol.Optional("title"): vol.All(str, vol.Length(min=1,max=256)),
     vol.Optional("command"): vol.In(("play","pause","seek","stop","volume")),
@@ -173,7 +174,7 @@ async def websocket_playback(hass, connection, msg):
                 raise APIError("Select exactly one recording or channel and one Google-Cast player")
             result["cast"] = await hass.data[DOMAIN]["cast"].start(
                 client,user,entry.entry_id,msg["player"],msg["kind"],ids[0],
-                msg.get("title","TV Mosaic"),msg["height"],msg["resume"])
+                msg.get("title","TV Mosaic"),msg["height"],msg["resume"],msg["replace"])
         elif action == "cast_control":
             result["cast"] = await hass.data[DOMAIN]["cast"].control(
                 user,entry.entry_id,token,msg.get("command"),msg.get("value"))
@@ -354,6 +355,7 @@ async def async_setup_management(hass):
         StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.4.js", str(Path(__file__).parent / "recordings-card.js"), False),
         StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.5.js", str(Path(__file__).parent / "recordings-card.js"), False),
         StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.6.js", str(Path(__file__).parent / "recordings-card.js"), False),
+        StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.7.js", str(Path(__file__).parent / "recordings-card.js"), False),
         StaticPathConfig(f"/{DOMAIN}/hls-light-1.6.13.js", str(Path(__file__).parent / "vendor" / "hls-light-1.6.13.js"), True),
         StaticPathConfig(f"/{DOMAIN}/mpegts-1.8.2.js", str(Path(__file__).parent / "vendor" / "mpegts-1.8.2.js"), True),
     ])

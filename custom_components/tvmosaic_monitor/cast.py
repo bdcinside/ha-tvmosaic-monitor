@@ -103,18 +103,29 @@ class CastController:
         except Exception as exc:
             raise APIError("Google Cast: Steuerbefehl nicht bestätigt") from exc
 
-    async def start(self, client, user, entry, entity, kind, object_id, title, height, resume):
+    async def start(self, client, user, entry, entity, kind, object_id, title, height, resume, replace=False):
         async with self.lock:
             if entity not in self.entities():
                 raise APIError("Kein Google-Cast-Mediaplayer ausgewählt")
             state = self.state_getter(entity)
             if state is None or state.state in ("unavailable", "unknown"):
                 raise APIError("Google-Cast-Gerät nicht erreichbar")
-            if entity in self.active or state.state in ACTIVE_STATES:
-                raise APIError("Der Fernseher spielt bereits etwas ab. Bitte zuerst die bestehende Wiedergabe beenden.")
+            previous = self.active.get(entity)
+            if (previous is not None or state.state in ACTIVE_STATES) and not replace:
+                raise APIError("Der Fernseher spielt bereits etwas ab. Bitte die Übernahme ausdrücklich bestätigen.")
             # Validate the configured local URL before opening a live tuner.
             base = self.base_url()
             reachable_cast_url(base, "/api/tvmosaic_monitor/playback/check/check")
+            if previous is not None:
+                # Save only the last confirmed position of our own recording. Release
+                # our previous tuner and resume ownership before opening another stream.
+                if (self.matches(previous, state) and state.state in ("playing", "paused") and
+                        previous.session.kind == "recording" and previous.resume_target is None):
+                    previous.last_position = playback_position(state) or previous.last_position
+                await self.finish(previous, stop=True)
+            # For external/local content, request a new Cast LOAD directly. Never
+            # send a separate stop command to unrelated content; a failed LOAD
+            # should not proactively interrupt it.
             result = await self.store.open(client, user, entry, kind, object_id, "transcoded", height)
             session = self.store.owned(result["session"], user, entry)
             session.cast_entity = entity

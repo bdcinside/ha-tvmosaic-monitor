@@ -629,6 +629,7 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   remoteDialog.find(el=>el.textContent==='Start').dispatch('click');
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(remoteCalls.find(c=>c[0]==='cast_start')[1].player,'media_player.tv');
+  assert.equal(remoteCalls.find(c=>c[0]==='cast_start')[1].replace,false);
   assert.equal(remoteCalls.some(c=>c[0]==='open'||c[0]==='close'),false,'Cast ownership must not depend on the browser modal');
   remote.showCastControls();
   await new Promise(resolve=>setImmediate(resolve));
@@ -639,6 +640,55 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   assert.equal(remoteCalls.find(c=>c[0]==='cast_control')[1].command,'pause');
   tvDialog.find(el=>el.attributes['aria-label']==='TV-Steuerung schließen').dispatch('click');
   assert.equal(remoteCalls.filter(c=>c[0]==='cast_control').length,1,'Closing remote controls never stops TV');
+  // Busy receivers remain selectable, but every explicit replacement requires
+  // its own confirmation; a free receiver never sends a replacement flag.
+  const takeover=new Card();takeover.setConfig({mode:'unified'});takeover._hass={states:{}};
+  const takeoverCalls=[];
+  takeover.media=async(action,extra={})=>{
+    takeoverCalls.push([action,extra]);
+    if(action==='cast_list')return {players:[{entity_id:'media_player.one',name:'Wohnzimmer',state:'playing',busy:true},{entity_id:'media_player.two',name:'Schlafzimmer',state:'paused',busy:true}],sessions:[]};
+    return {};
+  };
+  takeover.showPlayback({id:'film',kind:'archive',state:3,title:'Film',channel:'TV',duration_seconds:3600});
+  const takeoverDialog=takeover.shadowRoot.find(el=>el.className==='player-dialog');takeoverDialog.isConnected=true;
+  takeoverDialog.find(el=>el.textContent==='▣ Auf Fernseher').dispatch('click');
+  await new Promise(resolve=>setImmediate(resolve));
+  const takeoverSelect=takeoverDialog.find(el=>el.attributes['aria-label']==='Google-Cast-Gerät');
+  const takeoverLabel=takeoverDialog.find(el=>el.className==='cast-replace');
+  const takeoverCheck=takeoverLabel.find(el=>el.tag==='input');
+  const takeoverStart=takeoverDialog.find(el=>el.textContent==='Übernehmen & starten');
+  assert.equal(takeoverSelect.value,'media_player.one');
+  assert.ok(takeoverSelect.children.every(el=>!el.disabled));
+  assert.equal(takeoverLabel.hidden,false);assert.equal(takeoverStart.disabled,true);
+  takeoverStart.dispatch('click');assert.equal(takeoverCalls.some(c=>c[0]==='cast_start'),false);
+  takeoverCheck.checked=true;takeoverCheck.dispatch('change');assert.equal(takeoverStart.disabled,false);
+  takeoverSelect.value='media_player.two';takeoverSelect.dispatch('change');
+  assert.equal(takeoverCheck.checked,false);assert.equal(takeoverStart.disabled,true);
+  takeoverCheck.checked=true;takeoverCheck.dispatch('change');takeoverStart.dispatch('click');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(takeoverCalls.find(c=>c[0]==='cast_start')[1].player,'media_player.two');
+  assert.equal(takeoverCalls.find(c=>c[0]==='cast_start')[1].replace,true);
+  // Receiver state can change between listing and starting: reload the new
+  // state and explicitly ask, without starting or replacing anything again.
+  const race=new Card();race.setConfig({mode:'unified'});race._hass={states:{}};
+  let busyOnRace=false;const raceCalls=[];
+  race.media=async(action,extra={})=>{
+    raceCalls.push([action,extra]);
+    if(action==='cast_list')return {players:[{entity_id:'media_player.tv',name:'TV',state:busyOnRace?'playing':'idle',busy:busyOnRace}],sessions:[]};
+    if(action==='cast_start'&&!extra.replace){busyOnRace=true;throw Error('Bitte die Übernahme ausdrücklich bestätigen.')}
+    return {};
+  };
+  race.showPlayback({id:'film',kind:'archive',state:3,title:'Film',channel:'TV',duration_seconds:3600});
+  const raceDialog=race.shadowRoot.find(el=>el.className==='player-dialog');raceDialog.isConnected=true;
+  raceDialog.find(el=>el.textContent==='▣ Auf Fernseher').dispatch('click');await new Promise(resolve=>setImmediate(resolve));
+  raceDialog.find(el=>el.textContent==='Start').dispatch('click');await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(raceCalls.filter(c=>c[0]==='cast_start').length,1);
+  const raceLabel=raceDialog.find(el=>el.className==='cast-replace');
+  assert.equal(raceLabel.hidden,false);assert.equal(raceDialog.find(el=>el.textContent==='Übernehmen & starten').disabled,true);
+  raceLabel.find(el=>el.tag==='input').checked=true;raceLabel.find(el=>el.tag==='input').dispatch('change');
+  raceDialog.find(el=>el.textContent==='Übernehmen & starten').dispatch('click');await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(raceCalls.filter(c=>c[0]==='cast_start').length,2);
+  assert.equal(raceCalls.filter(c=>c[0]==='cast_start')[1][1].replace,true);
   // Tabbed card: persistent child instances, independent view state, no hidden-tab loads.
   const dashboardCard=new Card();dashboardCard.setConfig({mode:'dashboard',cellspacing:2,view_id:'dashboardCard-test',grid_options:{columns:'full'}});
   assert.equal(dashboardCard.subcards.length,4);assert.equal(dashboardCard.activeTab,'unified');
@@ -732,7 +782,7 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   assert.notEqual(mrec.filterStorageKey(),recTab.filterStorageKey());
   assert.equal(mrec.paneActive,true);assert.equal(mlive.paneActive,false);
   const now=Math.floor(Date.now()/1000);
-  const planned={kind:'planned',id:'p',title:'Mobiler Film',channel:'Das Erste',start:now+600,can_cancel:true,production_year:1992};
+  const planned={kind:'planned',id:'p',title:'Mobiler Film',channel:'Das Erste',episode_title:'Folge aus dem Archiv',start:now+600,can_cancel:true,production_year:1992};
   const recorded={kind:'archive',id:'a',title:'Archiv',channel:'ZDF',start:now-600,can_delete:true,state:3,has_playback:true,duration_seconds:100};
   const running={kind:'active',id:'run',title:'Aufnahme läuft',start:now-10,state:0,has_playback:true};
   mrec.rows=[planned,recorded,running];mrec.visibleKinds=new Set(['planned','archive','active']);
@@ -745,8 +795,14 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   assert.equal(mrec.shadowRoot.find(el=>el.type==='checkbox'),undefined,'No checkboxes before explicit selection mode');
   const mbutton=(m,text)=>m.shadowRoot.find(el=>el.tag==='button'&&(el.textContent===text||el.attributes['aria-label']===text));
   const openActions=(m,title)=>mbutton(m,'Weitere Aktionen: '+title).dispatch('click');
-  for(const label of ['Info: Mobiler Film','▶ Play','Stoppen','Abbrechen','Löschen'])assert.ok(mbutton(mrec,label),label);
-  const titleButton=mbutton(mrec,'Info: Mobiler Film');let infoTitle;
+  for(const label of ['Info: Das Erste – Mobiler Film','▶ Play','Stoppen','Abbrechen','Löschen'])assert.ok(mbutton(mrec,label),label);
+  const titleButton=mbutton(mrec,'Info: Das Erste – Mobiler Film');let infoTitle;
+  assert.equal(titleButton.children[0].className,'mobile-meta mobile-channel-line');
+  assert.equal(titleButton.children[0].children[0].textContent,'Das Erste');
+  assert.equal(titleButton.children[1].className,'mobile-title');
+  assert.equal(titleButton.children[1].textContent,'Mobiler Film');
+  assert.equal(mrec.shadowRoot.find(el=>el.textContent==='Folge aus dem Archiv'),undefined);
+  assert.equal(mbutton(mrec,'Info: Aufnahme läuft').children[0].className,'mobile-title','No sender: title-first fallback');
   mrec.showInfo=r=>infoTitle=r.title;titleButton.dispatch('click');assert.equal(infoTitle,'Mobiler Film');
   const stop=mbutton(mrec,'Stoppen'),cancel=mbutton(mrec,'Abbrechen'),del=mbutton(mrec,'Löschen');
   assert.equal(stop.parent.hidden,true);assert.equal(cancel.parent.hidden,true);assert.equal(del.parent.hidden,true);
@@ -779,12 +835,22 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   assert.equal(mrec.shadowRoot.find(el=>el.attributes.role==='searchbox'),msearch);
   mrec.shadowRoot.find(el=>el.attributes['aria-label']==='Suchbegriff löschen').dispatch('click');
   assert.equal(mrec.query,'');assert.equal(mrec.shadowRoot.find(el=>el.className==='mobile-list').children.length,3);
+  const episodeSearch=mrec.shadowRoot.find(el=>el.attributes.role==='searchbox');
+  episodeSearch.value='Folge aus dem Archiv';episodeSearch.dispatch('input');
+  assert.equal(mrec.shadowRoot.find(el=>el.className==='mobile-list').children.length,1);
+  mrec.shadowRoot.find(el=>el.attributes['aria-label']==='Suchbegriff löschen').dispatch('click');
   mrec.rows=Array.from({length:22},(_,i)=>({...planned,id:'p'+i,title:'Film '+i}));
   mrec.render();assert.equal(mrec.shadowRoot.find(el=>el.className==='mobile-list').children.length,20);
   mbutton(mrec,'Weiter ›').dispatch('click');assert.equal(mrec.shadowRoot.find(el=>el.className==='mobile-list').children.length,2);
   mbutton(mrec,'Auswählen').dispatch('click');mbutton(mrec,'Seite auswählen').dispatch('click');
   mobile.activateTab('live');assert.equal(mrec.mobileSelection,false);assert.equal(mrec.selected.size,0);
-  mlive.rows=[{id:'live',title:'Aktuelle Sendung',channel:'ZDF',start:now-10,end:now+900,duration_seconds:910,channel_id:'ch',program_id:'prog'}];mlive.render();
+  mlive.rows=[{id:'live',title:'Aktuelle Sendung',channel:'ZDF',episode_title:'Episodentitel nur im Infofenster',start:now-10,end:now+900,duration_seconds:910,channel_id:'ch',program_id:'prog'}];mlive.render();
+  const liveInfo=mbutton(mlive,'Info: ZDF – Aktuelle Sendung');
+  assert.equal(liveInfo.children[0].children[0].textContent,'ZDF');
+  assert.equal(liveInfo.children[1].textContent,'Aktuelle Sendung');
+  assert.equal(mlive.shadowRoot.find(el=>el.textContent==='Episodentitel nur im Infofenster'),undefined);
+  liveInfo.dispatch('click');assert.ok(mlive.shadowRoot.find(el=>el.className==='episode-title'&&el.textContent==='Episodentitel nur im Infofenster'));
+  mlive.shadowRoot.find(el=>el.className==='info-close').dispatch('click');
   let played,recordedRow;mlive.showPlayback=r=>played=r.id;mlive.showRecord=r=>recordedRow=r.id;
   mbutton(mlive,'▶ Live').dispatch('click');openActions(mlive,'Aktuelle Sendung');mbutton(mlive,'● Record').dispatch('click');
   assert.equal(played,'live');assert.equal(recordedRow,'live');

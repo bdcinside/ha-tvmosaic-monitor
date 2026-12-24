@@ -332,6 +332,7 @@ async def async_setup_management(hass):
         StaticPathConfig(f"/{DOMAIN}/recordings-card-0.7.1.js", str(Path(__file__).parent / "recordings-card.js"), False),
         StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.0.js", str(Path(__file__).parent / "recordings-card.js"), False),
         StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.1.js", str(Path(__file__).parent / "recordings-card.js"), False),
+        StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.2.js", str(Path(__file__).parent / "recordings-card.js"), False),
         StaticPathConfig(f"/{DOMAIN}/mpegts-1.8.2.js", str(Path(__file__).parent / "vendor" / "mpegts-1.8.2.js"), True),
     ])
     websocket_api.async_register_command(hass, websocket_manage)

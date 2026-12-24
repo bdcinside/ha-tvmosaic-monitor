@@ -57,13 +57,13 @@ A sortable Home Assistant flex-table-card example is in `examples/recordings-das
 
 After updating the integration and restarting Home Assistant, register this dashboard resource once under **Settings → Dashboards → Resources → Add resource** (advanced mode may be necessary):
 
-- URL: `/tvmosaic_monitor/recordings-card-0.8.1.js`
+- URL: `/tvmosaic_monitor/recordings-card-0.8.2.js`
 - Type: JavaScript module
 
 Add a manual dashboard card using [examples/management-dashboard.yaml](examples/management-dashboard.yaml):
 
 ```yaml
-type: custom:tvmosaic-recordings-card-v5
+type: custom:tvmosaic-recordings-card-v6
 mode: unified
 cellspacing: 2
 grid_options:
@@ -167,7 +167,7 @@ grid_options:
   columns: full
 ```
 
-The unified mode shows scheduled recordings for the next four weeks, active recorded-TV objects (server state 0) and the existing archive in a single sortable, searchable table. Active rows are green, planned rows blue, and archive rows use the normal text colour (black in the light theme). The default order is active, then upcoming by ascending start time, then archive by descending start time. Every column can be sorted. It refreshes every 30 seconds when visible and idle; automatic refresh is paused during search input, selections, information popups and confirmations. The timer and archive lists are separate API requests, so their contents may change between requests near the start of a recording.
+The unified mode shows all future timers returned by the server, active single recording orders not yet represented by a timer, active recorded-TV objects (server state 0) and the existing archive in a single sortable, searchable table. Active rows are green, planned rows blue, and archive rows use the normal text colour (black in the light theme). The default order is active, then upcoming by ascending start time, then archive by descending start time. Every column can be sorted. It refreshes every 30 seconds when visible and idle; automatic refresh is paused during search input, selections, information popups and confirmations. The timer and archive lists are separate API requests, so their contents may change between requests near the start of a recording.
 
 The compact Info text control opens a modal with the programme's actual channel, date/time, duration, episode title, editorial year, genre, season/episode, production country and age rating where supplied, plus the EPG description. The production country and rating are taken only from recognizable editorial metadata lines. No thumbnails or external metadata are requested. Unknown fields are omitted. Descriptions are exposed through the management websocket, not added to the existing recording sensor attributes.
 
@@ -294,3 +294,12 @@ Install/update and restart HA; replace the dashboard JavaScript resource with `/
 The default keyword request no longer forces an exact phrase. If it returns no locally matching programmes (or the server rejects the request), the integration reads ordinary EPG time windows and matches the selected scope locally. This fallback scans up to 28 days, includes programmes currently on air, splits oversized responses, deduplicates overlapping windows, and stops at 1000 results or a 45-second time budget. Incomplete searches and unavailable EPG data are shown explicitly. The fallback is a bounded compatibility path rather than a guarantee of EPG coverage beyond 28 days. No recording writes are performed during a search.
 
 Update the integration, restart Home Assistant, and replace the old dashboard resource with `/tvmosaic_monitor/recordings-card-0.8.1.js`. For stale custom-element definitions use `custom:tvmosaic-recordings-card-v5` (see the dashboard example); v4 remains an alias. Verify **Karte v0.8.1**. The compatibility path is covered by synthetic tests, not yet validated against a live TV Mosaic CE 8.0.0 server.
+
+
+## Version 0.8.2: all planned recording orders
+
+The planned/unified tables join `get_recordings` with `get_schedules`. They show every future server timer without a client-side date cutoff and active one-off EPG/manual schedules not yet represented by a timer, identified as **Geplant (Auftrag)**. A schedule is joined by its exact server schedule ID, not its title. Multiple actual orders for the same broadcast remain visible separately; no records are automatically removed. Missing dates are shown as unknown. Series rules without timers remain in the separate series table; the monitoring sensors retain their bounded 28-day preview.
+
+Schedule-only rows are read-only: the existing cancellation action requires an actual recording ID, so use the original TV Mosaic portal to cancel a schedule-only order. The EPG search marks existing active orders as planned, and scheduling checks current server orders as well as timers before submitting, even after the in-memory duplicate guard expires.
+
+Update and restart Home Assistant; use `/tvmosaic_monitor/recordings-card-0.8.2.js` and, if necessary, `custom:tvmosaic-recordings-card-v6`. Verify **Karte v0.8.2**. The behaviour is tested with synthetic XML, not with a live server.

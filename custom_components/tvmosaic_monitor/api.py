@@ -159,12 +159,12 @@ class Recording:
     id: str
     title: str
     channel: str
-    start: int
-    end: int
+    start: int | None
+    end: int | None
     post_roll_seconds: int | None
     recording_end: int | None
     margin_source: str
-    duration_seconds: int = 0
+    duration_seconds: int | None = 0
     pre_roll_seconds: int | None = None
     recording_start: int | None = None
     recording_duration_seconds: int | None = None
@@ -182,6 +182,7 @@ class Recording:
     can_cancel: bool = False
     episode_title_source: str | None = None
     details: ProgramDetails | None = None
+    schedule_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -584,7 +585,106 @@ def parse_recordings(
 def upcoming_recordings(recordings: tuple[Recording, ...] | None, now: float) -> tuple[Recording, ...] | None:
     if recordings is None:
         return None
-    return tuple(r for r in recordings if now <= r.start < now + RECORDINGS_HORIZON_SECONDS)
+    return tuple(r for r in recordings if r.start is not None and now <= r.start < now + RECORDINGS_HORIZON_SECONDS)
+
+
+def active_epg_schedule_keys(schedules: ET.Element) -> tuple[set, set, set]:
+    """Index active rules by programme ID and/or exact broadcast, never by title alone."""
+    ids, ids_with_time, broadcasts = set(), set(), set()
+    for schedule in schedules.findall("schedule"):
+        if flag(schedule, "active") is False:
+            continue
+        epg = schedule.find("by_epg")
+        if epg is None:
+            continue
+        cid = epg.findtext("channel_id")
+        pid = epg.findtext("program_id") or epg.findtext("program/program_id")
+        start = positive(epg.findtext("program/start_time"))
+        title = epg.findtext("program/name")
+        if cid and pid:
+            if start is None:
+                ids.add((cid, pid))
+            else:
+                ids_with_time.add((cid, pid, start))
+        if cid and start and title:
+            broadcasts.add((cid, start, title))
+    return ids, ids_with_time, broadcasts
+
+
+def has_epg_schedule(keys, row: dict) -> bool:
+    ids, ids_with_time, broadcasts = keys
+    cid, pid, start, title = (row[k] for k in ("channel_id", "program_id", "start", "title"))
+    return ((cid, pid) in ids or (cid, pid, start) in ids_with_time or
+            (cid, start, title) in broadcasts)
+
+
+def parse_management_recordings(recordings: ET.Element, schedules: ET.Element,
+                                channels: ET.Element | None, settings: ET.Element | None,
+                                now: float) -> tuple[Recording, ...]:
+    """All actual future timers plus active single orders without a generated timer.
+
+    Unlike the sensor's bounded preview, the management list has no date cutoff.
+    A schedule-only row is not a recording timer and cannot be cancelled via its ID.
+    No series appointments are predicted and no missing dates are fabricated.
+    """
+    parsed = [r for r in parse_recordings(recordings, schedules, channels, settings)
+              if r.start is not None and r.start >= now]
+    timer_schedules = {r.findtext("schedule_id") for r in recordings.findall("recording")}
+    names = {}
+    if channels is not None:
+        for channel in channels.findall("channel"):
+            name = channel.findtext("channel_name")
+            for key in ("channel_id", "channel_dvblink_id"):
+                if name and (cid := channel.findtext(key)):
+                    names[cid] = name
+    seen = {r.id for r in parsed}
+    for schedule in schedules.findall("schedule"):
+        sid = schedule.findtext("schedule_id")
+        if not sid or sid in timer_schedules or flag(schedule, "active") is not True:
+            continue
+        variants = [schedule.find(k) for k in ("by_epg", "manual", "by_pattern")]
+        if sum(rule is not None for rule in variants) != 1:
+            continue
+        epg, manual, _ = variants
+        if epg is not None and flag(epg, "repeat") is not True:
+            rule = epg
+            program = epg.find("program")
+            title = epg.findtext("program/name") or schedule.findtext("program/name")
+            start = positive(epg.findtext("program/start_time"))
+            duration = nonnegative(epg.findtext("program/duration"))
+        elif manual is not None and nonnegative(manual.findtext("day_mask")) == 0:
+            rule, program = manual, None
+            title = manual.findtext("title")
+            start = positive(manual.findtext("start_time"))
+            duration = nonnegative(manual.findtext("duration"))
+        else:
+            continue  # Recurring rules remain in the separate series table.
+        if start is not None and start < now:
+            continue
+        rid = "schedule:" + sid
+        if rid in seen:
+            continue
+        seen.add(rid)
+        cid = rule.findtext("channel_id")
+        pre, _ = margin_for(schedule, "before", settings, True)
+        post, source = margin_for(schedule, "after", settings, True)
+        end = start + duration if start is not None and duration is not None else None
+        year, year_source, season, episode = editorial_metadata(program) if program is not None else (None, None, None, None)
+        episode_title, episode_source = extract_episode_title(program, title) if program is not None else (None, None)
+        parsed.append(Recording(
+            rid, title or "Aufnahmeauftrag", names.get(cid) or cid or "Unbekannter Sender",
+            start, end, post, end + post if end is not None and post is not None else None, source,
+            duration_seconds=duration, pre_roll_seconds=pre,
+            recording_start=start - pre if start is not None and pre is not None else None,
+            recording_duration_seconds=duration + pre + post if None not in (duration, pre, post) else None,
+            production_year=year, production_year_source=year_source, season=season, episode=episode,
+            episode_title=episode_title, episode_title_source=episode_source,
+            details=program_details(program) if program is not None else None,
+            genre=program.findtext("categories") if program is not None else None,
+            priority=number(schedule.findtext("priority")), series_recording=False,
+            can_cancel=False, schedule_only=True,
+        ))
+    return tuple(sorted(parsed, key=lambda r: (r.start is None, r.start or 0, r.id)))
 
 
 def parse_series_schedules(
@@ -841,11 +941,11 @@ class TVMosaicClient:
     async def list_management_timers(self) -> tuple[Recording, ...]:
         timers, schedules, channels, settings = await asyncio.gather(
             self.request("get_recordings"),
-            self._optional_request("get_schedules"),
+            self.request("get_schedules"),
             self._optional_request("get_channels"),
             self._optional_request("get_recording_settings"),
         )
-        return upcoming_recordings(parse_recordings(timers, schedules, channels, settings), time.time()) or ()
+        return parse_management_recordings(timers, schedules, channels, settings, time.time())
 
     async def list_series_schedules(self):
         schedules, timers, channels, settings = await asyncio.gather(

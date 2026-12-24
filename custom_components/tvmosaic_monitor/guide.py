@@ -12,6 +12,7 @@ from xml.etree import ElementTree as ET
 from .api import (
     APIError, AuthError, ResponseTooLarge, editorial_metadata, extract_episode_title, description_lines,
     flag, number, positive, program_details, parse_series_schedules,
+    active_epg_schedule_keys, has_epg_schedule,
 )
 
 GUIDE_LIMIT = 1000
@@ -191,6 +192,12 @@ class GuideManager:
         keywords = ("#" if scope == "title" else "") + query
         async with self.search_lock:
             channels = await self.client.request("get_channels")
+            try:
+                keys = active_epg_schedule_keys(await self.client.request("get_schedules"))
+            except AuthError:
+                raise
+            except APIError:
+                keys = None  # Search remains available; recording preflight still requires schedules.
             if not channel_index(channels):
                 raise APIError("Keine TV-Sender für die EPG-Suche verfügbar.")
             fields = {
@@ -208,6 +215,7 @@ class GuideManager:
                 rows, limited = parse_guide(channels, epg, query, scope, now,
                                             250 if reduced else GUIDE_LIMIT)
                 if rows:
+                    self.mark_scheduled(rows, keys)
                     return rows, limited or reduced, False
             except AuthError:
                 raise
@@ -215,7 +223,16 @@ class GuideManager:
                 # The CE server can reject keyword searches even when normal
                 # time-window EPG reads work. Try the read-only path below.
                 pass
-            return await self.search_windows(channels, query, scope, now)
+            rows, limited, fallback = await self.search_windows(channels, query, scope, now)
+            self.mark_scheduled(rows, keys)
+            return rows, limited, fallback
+
+    @staticmethod
+    def mark_scheduled(rows, keys):
+        if keys is not None:
+            for row in rows:
+                if has_epg_schedule(keys, row):
+                    row["scheduled"] = True
 
     async def read_window(self, start, end):
         # The regular EPG path does not rely on keyword indexing or unbounded
@@ -301,6 +318,11 @@ class GuideManager:
             raise APIError("Sendung hat bereits eine Aufnahme oder Serienregel; kein Duplikat angelegt.")
         if series and not row["series_capable"]:
             raise APIError("TV Mosaic kennzeichnet diese Sendung nicht als serienfähig.")
+        # An accepted schedule may not have generated a timer yet. It remains
+        # a duplicate even after a restart or expiry of the in-memory guard.
+        schedules = await self.client.request("get_schedules")
+        if has_epg_schedule(active_epg_schedule_keys(schedules), row):
+            raise APIError("Aufnahmeauftrag bereits vorhanden; kein Duplikat angelegt.")
         # Verify the currently scheduled timers independently of EPG badges.
         timers = await self.client.request("get_recordings")
         for timer in timers.findall("recording"):

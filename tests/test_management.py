@@ -158,6 +158,42 @@ class ManagementTest(unittest.TestCase):
             cf.verify_rows(running,["complete"],"stop")
         self.assertEqual(len(asyncio.run(cf.fresh_rows(client,"delete"))),3)
 
+    def test_cancel_reconciles_ambiguous_server_error_without_retry(self):
+        now = int(time.time())
+        def row(rid, offset):
+            return api.Recording(rid, "Test", "TV", now+offset, now+offset+1000, 0,
+                                 now+offset+1000, "default", can_cancel=True)
+        a,b,c,d,e = [row(rid, 600+i*3600) for i,rid in enumerate("abcde")]
+        class Fake:
+            def __init__(self, fail_read=False):
+                self.calls, self.fail_read = [], fail_read
+            async def request(self, command, **fields):
+                self.calls.append((command, fields))
+                if fields["recording_id"] != "a":
+                    raise api.APIError("TV Mosaic status code '1000'")
+            async def list_management_timers(self):
+                self.calls.append(("list", {}))
+                if self.fail_read:
+                    raise api.APIError("offline")
+                return (c, replace(d, id="replacement"), replace(e, id="order", schedule_only=True, can_cancel=False))
+        async def run():
+            client = Fake()
+            results = await cf.cancel_timers(client, [a,b,c,d,e])
+            self.assertEqual([r["ok"] for r in results], [True,True,False,False,False])
+            self.assertEqual(results[1]["outcome"], "not_listed")
+            self.assertIn("1000", results[1]["error"])
+            self.assertTrue(all("weiterhin" in r["error"] for r in results[2:]))
+            self.assertEqual(client.calls, [("remove_recording", {"recording_id":r.id}) for r in (a,b,c,d,e)]+[("list", {})])
+            offline = Fake(fail_read=True)
+            result = (await cf.cancel_timers(offline,[b]))[0]
+            self.assertFalse(result["ok"])
+            self.assertIn("Prüfung fehlgeschlagen", result["error"])
+            started = Fake()
+            result = (await cf.cancel_timers(started,[replace(b,recording_start=now-1)]))[0]
+            self.assertFalse(result["ok"])
+            self.assertEqual(started.calls, [])
+        asyncio.run(run())
+
     def test_exact_mutation_requests(self):
         class Reply:
             status = 200

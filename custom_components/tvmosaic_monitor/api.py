@@ -365,6 +365,18 @@ def flag(node: ET.Element, key: str) -> bool | None:
     return (element.text or "").strip().lower() not in ("false", "0", "no")
 
 
+def cancelled_series_occurrence(program: ET.Element) -> bool:
+    """TV Mosaic marks excluded series episodes with is_repeat_record but no is_record.
+
+    An explicit conflict is contradictory evidence of a scheduled recording;
+    preserve those entries rather than risking a hidden real timer.
+    Do not infer this state from the parent rule or a matching title.
+    """
+    return (flag(program, "is_repeat_record") is True
+            and flag(program, "is_record") is not True
+            and flag(program, "is_record_conflict") is not True)
+
+
 def nonnegative(value: str | None) -> int | None:
     result = number(value)
     return result if result is not None and result >= 0 else None
@@ -529,6 +541,10 @@ def parse_recordings(
         program = item.find("program")
         if program is None:
             raise APIError("Recording timer missing program information")
+        # A series exclusion can persist in get_recordings. Never expose it
+        # as an eligible individual timer; an explicitly active timer wins.
+        if cancelled_series_occurrence(program) and flag(item, "is_active") is not True:
+            continue
         start = number(program.findtext("start_time"))
         duration = number(program.findtext("duration"))
         if start is None or duration is None or start <= 0 or duration < 0:
@@ -713,6 +729,9 @@ def parse_series_schedules(
             if not sid:
                 continue
             program = timer.find("program")
+            if (program is not None and cancelled_series_occurrence(program)
+                    and flag(timer, "is_active") is not True):
+                continue
             start = positive(program.findtext("start_time")) if program is not None else None
             rid = timer.findtext("recording_id")
             if start is None or not rid:
@@ -873,6 +892,7 @@ def parse_live_channels(channels: ET.Element, epg: ET.Element | None, now: int) 
             "scheduled": flag(program, "is_record") is True if program is not None else False,
             "series_capable": flag(program, "is_series") is True if program is not None else False,
             "series_recorded": flag(program, "is_repeat_record") is True if program is not None else False,
+            "series_cancelled": cancelled_series_occurrence(program) if program is not None else False,
             "channel_number": number(c.findtext("channel_number")),
             "title": title or "Kein EPG",
             "start": start, "end": start + duration if start is not None else None,

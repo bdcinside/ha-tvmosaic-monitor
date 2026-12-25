@@ -59,7 +59,7 @@ A sortable Home Assistant flex-table-card example is in `examples/recordings-das
 
 After updating the integration and restarting Home Assistant, register this dashboard resource once under **Settings → Dashboards → Resources → Add resource** (advanced mode may be necessary):
 
-- URL: `/tvmosaic_monitor/recordings-card-0.8.9.js`
+- URL: `/tvmosaic_monitor/recordings-card-0.8.10.js`
 - Type: JavaScript module
 
 Add a manual dashboard card using [examples/management-dashboard.yaml](examples/management-dashboard.yaml):
@@ -380,3 +380,9 @@ Update and restart Home Assistant; replace the module resource URL with `/tvmosa
 ## Version 0.8.9: copy the TV Mosaic server direct URL
 
 In the playback dialog, select **VLC** and expand **Weitere Optionen**. **HA-Streamlink kopieren** copies the existing Home Assistant relay URL; **Server-Direktlink kopieren** copies the original TV Mosaic URL without opening the browser or starting a download. Each address is also available as a separate read-only selectable field, including on HTTP-only Home Assistant dashboards without Clipboard API support. Paste the direct URL into VLC as a network stream on the local network to compare direct playback with the usual HA relay. This UI-only change does not modify VLC handoff, the native stream, or transcoding. Update and restart Home Assistant; use `/tvmosaic_monitor/recordings-card-0.8.9.js`.
+
+## Version 0.8.10: cancelled series episodes and error reconciliation
+
+TV Mosaic documents an excluded series episode as a programme with `is_repeat_record` set and `is_record` not set. These entries are now excluded from planned timers, upcoming-recording sensors, and series upcoming counts, while the parent series rule stays unchanged. Explicit active timers and recording conflicts are retained conservatively. Entries whose series membership is only inferred from the rule are not suppressed. The EPG displays **Storniert (Serie)** instead of marking the excluded episode as a planned recording.
+
+If a confirmed timer cancellation returns an API error (such as the generic status 1000), the integration reads the management list once after the batch. If the future timer is no longer listed, including under another ID on the same channel and start time, the UI distinguishes that verified list state from an acknowledged write. A still-listed timer, failed read, or potentially started recording remains unconfirmed. No cancellations are retried automatically, and no series rules or archive files are modified. Update and restart Home Assistant; use `/tvmosaic_monitor/recordings-card-0.8.10.js`. Real-server verification is still required.

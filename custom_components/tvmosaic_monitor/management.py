@@ -21,7 +21,7 @@ from .const import DOMAIN
 from .playback import PlaybackStore, serve_media, external_playlist, cast_cors_headers, PREFIX
 from .cast import CastController
 from .guide import schedule_fingerprint, MAX_MARGIN
-from .confirmation import ConfirmationStore, OPERATIONS, allowed, fingerprint, fresh_rows, verify_rows
+from .confirmation import ConfirmationStore, OPERATIONS, fingerprint, fresh_rows, verify_rows, cancel_timers
 
 
 def resolve_entry(hass, requested):
@@ -93,21 +93,20 @@ async def websocket_manage(hass, connection, msg):
             record = store.consume(msg.get("token"), user_id, entry_id, operation, 2, msg.get("confirmation_slot"))
             rows = await fresh_rows(client, operation)
             selected = verify_rows(rows, [fp[0] for fp in record.fingerprints], operation, record.fingerprints)
-            results = []
-            for row in selected:
-                try:
-                    if operation == "cancel":
-                        if not allowed(row, operation):
-                            raise APIError("Recording may already have started; not cancelled")
-                        await client.request("remove_recording", recording_id=row.id)
-                    elif operation == "stop":
-                        await client.request("stop_recording", object_id=row.id)
+            if operation == "cancel":
+                results = await cancel_timers(client, selected)
+            else:
+                results = []
+                for row in selected:
+                    try:
+                        if operation == "stop":
+                            await client.request("stop_recording", object_id=row.id)
+                        else:
+                            await client.request("remove_object", object_id=row.id)
+                    except APIError as exc:
+                        results.append({"id": row.id, "title": row.title, "ok": False, "error": str(exc)})
                     else:
-                        await client.request("remove_object", object_id=row.id)
-                except APIError as exc:
-                    results.append({"id": row.id, "title": row.title, "ok": False, "error": str(exc)})
-                else:
-                    results.append({"id": row.id, "title": row.title, "ok": True})
+                        results.append({"id": row.id, "title": row.title, "ok": True})
             client._recordings_poll_at = None
         connection.send_result(msg["id"], {"entry_id": entry_id, "results": results})
     except APIError as exc:
@@ -370,6 +369,7 @@ async def async_setup_management(hass):
         StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.7.js", str(Path(__file__).parent / "recordings-card.js"), False),
         StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.8.js", str(Path(__file__).parent / "recordings-card.js"), False),
         StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.9.js", str(Path(__file__).parent / "recordings-card.js"), False),
+        StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.10.js", str(Path(__file__).parent / "recordings-card.js"), False),
         StaticPathConfig(f"/{DOMAIN}/hls-light-1.6.13.js", str(Path(__file__).parent / "vendor" / "hls-light-1.6.13.js"), True),
         StaticPathConfig(f"/{DOMAIN}/mpegts-1.8.2.js", str(Path(__file__).parent / "vendor" / "mpegts-1.8.2.js"), True),
     ])

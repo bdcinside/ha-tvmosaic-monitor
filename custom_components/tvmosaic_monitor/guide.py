@@ -12,7 +12,7 @@ from xml.etree import ElementTree as ET
 from .api import (
     APIError, AuthError, ResponseTooLarge, editorial_metadata, extract_episode_title, description_lines,
     flag, number, positive, program_details, parse_series_schedules,
-    active_epg_schedule_keys, has_epg_schedule,
+    active_epg_schedule_keys, has_epg_schedule, cancelled_series_occurrence,
 )
 
 GUIDE_LIMIT = 1000
@@ -65,6 +65,7 @@ def guide_row(channel, program):
         "scheduled": flag(program, "is_record") is True,
         "series_capable": flag(program, "is_series") is True,
         "series_recorded": flag(program, "is_repeat_record") is True,
+        "series_cancelled": cancelled_series_occurrence(program),
         "conflict": flag(program, "is_record_conflict") is True,
     }
 

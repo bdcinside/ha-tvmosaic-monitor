@@ -166,6 +166,17 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   assert.deepEqual(calls.map(c=>c.action),['prepare','confirm','execute']);
   assert.equal(calls[0].extra.ids.length,2);
   assert.equal(calls[2].extra.confirmation_slot,0);
+  const originalCall=card.call;
+  card.call=async(action,operation,extra)=>action==='execute'?{results:[
+    {id:'a',ok:true,outcome:'not_listed',error:'TV Mosaic status code 1000'},
+    {id:'b',ok:false,title:'Andere Folge',error:'Termin weiterhin vom Server gemeldet.'}
+  ]}:originalCall(action,operation,extra);
+  await card.perform('cancel',['a','b']);
+  assert.ok(card.message.includes('0 erfolgreich vom Server bestätigt'));
+  assert.ok(card.message.includes('1 nicht mehr als geplant gemeldet (erneut geprüft)'));
+  assert.ok(card.message.includes('1 nicht bestätigt: Andere Folge'));
+  assert.equal(card.error,true);
+  card.call=originalCall;
   calls.length=0;
   card.ask=async(title,rows,label,slot=null)=>slot===null?1:null;
   await card.perform('cancel',['a','b']);
@@ -558,6 +569,8 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
     if(msg.action==='record')return {acknowledged:true};
     return {};
   }};
+  assert.equal(epg.status({series_recorded:true,series_cancelled:true,scheduled:false}),'Storniert (Serie)');
+  assert.equal(epg.canRecord({channel_id:'C1',program_id:'P1',start:now+60,end:now+600,series_recorded:true,series_cancelled:true,scheduled:false}),false);
   await epg.load();
   assert.equal(guideCalls.length,0);
   let input=epg.shadowRoot.find(el=>el.attributes.role==='searchbox');

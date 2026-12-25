@@ -83,6 +83,18 @@ class GuideTest(unittest.IsolatedAsyncioTestCase):
         self.client = Client()
         self.guide = guide.GuideManager(self.client)
 
+    async def test_cancelled_series_episode_status_not_scheduled(self):
+        epg = grouped(("C1", [
+            program("cancelled", "Serie", NOW+100, flags="<is_repeat_record/>"),
+            program("scheduled", "Serie", NOW+200, flags="<is_repeat_record/><is_record/>"),
+            program("conflict", "Serie", NOW+300, flags="<is_repeat_record/><is_record_conflict/>"),
+            program("ordinary", "Serie", NOW+400, flags=""),
+        ]))
+        rows, _ = guide.parse_guide(CHANNELS, epg, "Serie", "title", NOW)
+        states = {r["program_id"]:(r["scheduled"],r["series_recorded"],r["series_cancelled"]) for r in rows}
+        self.assertEqual(states, {"cancelled":(False,True,True),"scheduled":(True,True,False),
+                                  "conflict":(False,True,False),"ordinary":(False,False,False)})
+
     async def test_minimum_and_scope(self):
         for query in ("", "ab", "#a!", "   "):
             with self.assertRaises(api.APIError):

@@ -1,5 +1,5 @@
 /* TV Mosaic recording manager. Embedded video uses locally bundled HLS. */
-const TVMOSAIC_CARD_VERSION = "0.8.9";
+const TVMOSAIC_CARD_VERSION = "0.8.10";
 let TVMOSAIC_HLS_PROMISE;
 const TVMOSAIC_CARD_TAG = "tvmosaic-recordings-card-v8";
 const TVMOSAIC_MOBILE_TAG = "tvmosaic-mobile-card";
@@ -376,7 +376,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
   rowKey(row) { return this.unified ? this.kindOf(row)+':'+row.id : row.id; }
   status(row) {
     const kind=this.kindOf(row);
-    return kind==='epg'?(row.conflict?'Konflikt':row.series_recorded?'Serie':row.scheduled?'Geplant':row.start<=Date.now()/1000?'Live':'Vorschau'):kind==='series'?this.seriesStatus(row.active):kind==='live'?'Live-TV':kind==='planned' ? (row.schedule_only?'Geplant (Auftrag)':'Geplant') : kind==='active' ? 'Läuft' :
+    return kind==='epg'?(row.conflict?'Konflikt':row.series_cancelled?'Storniert (Serie)':row.series_recorded?'Serie':row.scheduled?'Geplant':row.start<=Date.now()/1000?'Live':'Vorschau'):kind==='series'?this.seriesStatus(row.active):kind==='live'?'Live-TV':kind==='planned' ? (row.schedule_only?'Geplant (Auftrag)':'Geplant') : kind==='active' ? 'Läuft' :
       ({1:'Fehler',2:'Abgebrochen',3:'Aufgenommen'}[row.state]||'Status unbekannt');
   }
   filterStorageKey() {
@@ -1494,7 +1494,11 @@ class TVMosaicRecordingsCard extends HTMLElement {
       const reply=await this.call('execute',operation,{token:confirmed.token,confirmation_slot:slot});
       const succeeded=reply.results.filter(r=>r.ok), failed=reply.results.filter(r=>!r.ok);
       for(const row of succeeded) this.selected.delete(this.unified?({cancel:'planned',delete:'archive',stop:'active'}[operation]+':'+row.id):row.id);
-      this.message=succeeded.length+' erfolgreich vom Server bestätigt'+(failed.length?' · '+failed.length+' nicht bestätigt: '+failed.map(r=>r.title+' ('+r.error+')').join('; '):'');
+      const absent=succeeded.filter(r=>r.outcome==='not_listed');
+      const acknowledged=succeeded.length-absent.length;
+      this.message=acknowledged+' erfolgreich vom Server bestätigt'+
+        (absent.length?' · '+absent.length+' nicht mehr als geplant gemeldet (erneut geprüft)':'')+
+        (failed.length?' · '+failed.length+' nicht bestätigt: '+failed.map(r=>r.title+' ('+r.error+')').join('; '):'');
       this.error=failed.length>0;
       completed=true;
     } catch(e) { this.error=true; this.message='Aktion nicht vollständig bestätigt: '+(e.message||e)+'. Bitte Liste prüfen; nicht automatisch erneut ausführen.'; completed=true; }
@@ -1579,7 +1583,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
     list.setAttribute('role','list');list.setAttribute('aria-label','TV Mosaic Einträge');
     for(const [index,r] of visible.entries()){
       const kind=this.kindOf(r);
-      const colour=this.series?(r.active===true?'archive':'inactive'):this.guideMode?(r.conflict?'error':r.scheduled||r.series_recorded?'planned':'epg'):kind==='archive'&&r.state===1?'error':kind==='archive'&&r.state===2?'inactive':kind;
+      const colour=this.series?(r.active===true?'archive':'inactive'):this.guideMode?(r.conflict?'error':r.series_cancelled?'inactive':r.scheduled||r.series_recorded?'planned':'epg'):kind==='archive'&&r.state===1?'error':kind==='archive'&&r.state===2?'inactive':kind;
       const item=this.element('div',undefined,'mobile-row kind-'+colour+(this.guideNow(r)?' guide-now':''));
       item.setAttribute('role','listitem');
       const top=this.element('div',undefined,'mobile-row-top');
@@ -1967,7 +1971,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
     for(const [key,label] of cols){const th=this.element('th');th.setAttribute('aria-sort',this.sortKey===key?(this.direction===1?'ascending':'descending'):'none');if(this.guideBrowse){th.textContent=label;th.setAttribute('aria-sort',key==='start'?'ascending':'none')}else th.append(this.button(label+(this.sortKey===key?(this.direction===1?' ↑':' ↓'):''),()=>this.sortBy(key),this.busy));hr.append(th)}
     hr.append(this.element('th','Aktion'));thead.append(hr);table.append(thead);
     for(const r of visible){
-      const tr=this.element('tr',undefined,this.series?(r.active===true?'series-enabled':r.active===false?'series-disabled':'kind-series'):this.guideMode?(r.conflict?'kind-error':r.scheduled||r.series_recorded?'kind-planned':'kind-epg'):this.kindOf(r)==='archive'&&r.state===1?'kind-error':this.kindOf(r)==='archive'&&r.state===2?'kind-inactive':'kind-'+this.kindOf(r));
+      const tr=this.element('tr',undefined,this.series?(r.active===true?'series-enabled':r.active===false?'series-disabled':'kind-series'):this.guideMode?(r.conflict?'kind-error':r.series_cancelled?'kind-inactive':r.scheduled||r.series_recorded?'kind-planned':'kind-epg'):this.kindOf(r)==='archive'&&r.state===1?'kind-error':this.kindOf(r)==='archive'&&r.state===2?'kind-inactive':'kind-'+this.kindOf(r));
       if(this.guideNow(r))tr.className+=' guide-now';
       if(!this.guideMode&&!this.series&&!this.active&&!this.live&&this.kindOf(r)==='live'){tr.append(this.element('td'))}
       else if(!this.guideMode&&!this.series&&!this.active&&!this.live){const td=this.element('td'), cb=this.element('input');cb.type='checkbox';cb.checked=this.selected.has(this.rowKey(r));cb.disabled=this.busy||!this.isSelectable(r);cb.setAttribute('aria-label','Auswählen: '+r.title);cb.addEventListener('change',()=>{cb.checked?this.selected.add(this.rowKey(r)):this.selected.delete(this.rowKey(r));this.render()});td.append(cb);tr.append(td)}

@@ -91,3 +91,51 @@ def verify_rows(rows, ids, operation, expected=None):
     return selection
 
 
+
+async def cancel_timers(client, selected):
+    """Cancel only the confirmed timer IDs, then reconcile rejected writes once.
+
+    A generic TV Mosaic error (including 1000) is not evidence that a timer
+    has disappeared. Only an independent successful list read can establish
+    that it is no longer listed. Do not retry writes or modify series rules.
+    """
+    results, uncertain = [], []
+    for row in selected:
+        result = {"id": row.id, "title": row.title, "ok": False}
+        results.append(result)
+        if not allowed(row, "cancel"):
+            result["error"] = "Aufnahme könnte bereits begonnen haben; nicht storniert."
+            continue
+        try:
+            await client.request("remove_recording", recording_id=row.id)
+        except APIError as exc:
+            result["error"] = str(exc)
+            uncertain.append((row, result))
+        else:
+            result["ok"] = True
+    if not uncertain:
+        return results
+    try:
+        fresh = await fresh_rows(client, "cancel")
+    except APIError:
+        # Keep the original error; inability to list is not proof of absence.
+        for _, result in uncertain:
+            result["error"] += " · Erneute Prüfung fehlgeschlagen."
+        return results
+    for row, result in uncertain:
+        # A timer that may have started is no longer in the future list. Its
+        # disappearance is not evidence of cancellation. Also retain errors
+        # when the same broadcast is still listed under a replacement ID.
+        if not allowed(row, "cancel"):
+            result["error"] += " · Aktueller Status nicht eindeutig."
+        elif row.id in fresh or any(
+            other.start == row.start and other.channel == row.channel
+            for other in fresh.values()
+        ):
+            result["error"] += " · Termin weiterhin vom Server gemeldet."
+        else:
+            result["ok"] = True
+            result["outcome"] = "not_listed"
+            # Preserve the API's actual response separately from the verified
+            # absence; the UI must not claim the server acknowledged the write.
+    return results

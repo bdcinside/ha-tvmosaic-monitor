@@ -161,6 +161,45 @@ class RecordingTest(unittest.TestCase):
             xml += f"<recording><recording_id>{rid}</recording_id><schedule_id>{schedule}</schedule_id><channel_id>c1</channel_id><is_active>false</is_active><program><name>Test {rid}</name><start_time>{start}</start_time><duration>{duration}</duration></program></recording>"
         return api.parse_xml(xml + "</recordings>")
 
+    def test_series_exclusions_are_not_recording_timers(self):
+        n = self.NOW
+        timers = self.timers(*[(rid, "series", n+600+i*3600, 1800)
+            for i, rid in enumerate(("cancelled", "explicit_false", "scheduled",
+                                      "conflict", "active", "unknown_flags"))])
+        flags = {"cancelled": "<is_repeat_record/>",
+                 "explicit_false": "<is_repeat_record>true</is_repeat_record><is_record>false</is_record>",
+                 "scheduled": "<is_repeat_record/><is_record/>",
+                 "conflict": "<is_repeat_record/><is_record_conflict/>",
+                 "active": "<is_repeat_record/>",
+                 "unknown_flags": ""}
+        for row in timers.findall("recording"):
+            rid = row.findtext("recording_id")
+            program = row.find("program")
+            program.extend(api.parse_xml("<flags>"+flags[rid]+"</flags>"))
+            if rid == "active":
+                row.find("is_active").text = "true"
+        rules = api.parse_xml("<schedules><schedule><schedule_id>series</schedule_id><active/>"
+            "<by_epg><repeat/><channel_id>c1</channel_id><program><name>Testserie</name>"
+            "</program></by_epg></schedule></schedules>")
+        parsed = api.parse_management_recordings(timers, rules, None, None, n)
+        self.assertEqual([r.id for r in parsed], ["scheduled", "conflict", "active", "unknown_flags"])
+        self.assertFalse(next(r for r in parsed if r.id == "active").can_cancel)
+        self.assertEqual(api.upcoming_recordings(api.parse_recordings(timers, rules, None, None), n), parsed)
+        series = api.parse_series_schedules(rules, timers, None, None, n)[0]
+        self.assertTrue(series["active"])
+        self.assertEqual(series["upcoming_count"], 4)
+        self.assertEqual(series["conflict_count"], 1)
+        # When only cancelled episodes remain, the active rule must still
+        # exist but no phantom timer may reappear, even as a schedule-only row.
+        for timer in list(timers):
+            if timer.findtext("recording_id") not in ("cancelled", "explicit_false"):
+                timers.remove(timer)
+        self.assertEqual(api.parse_management_recordings(timers, rules, None, None, n), ())
+        rule = api.parse_series_schedules(rules, timers, None, None, n)[0]
+        self.assertTrue(rule["active"])
+        self.assertEqual(rule["upcoming_count"], 0)
+        self.assertIsNone(rule["next_start"])
+
     def test_schedule_margin_and_window(self):
         n = self.NOW
         timers = self.timers(("future", "s1", n + 60, 1800),

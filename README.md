@@ -2,7 +2,7 @@
 
 <img src="custom_components/tvmosaic_monitor/brand/icon.png" alt="TV Mosaic Monitor integration icon" width="96">
 
-TVMosaic server monitoring integration for Home Assistant. Custom integration for TV Mosaic CE. Monitoring is read-only. Explicit EPG refresh, administrator-only two-stage recording management, native and transcoded playback, and Google Cast playback are available. EPG-based recordings can be explicitly scheduled and recurring recording rules can be activated/deactivated. No tuner configuration or global server settings are changed.
+TVMosaic server monitoring integration for Home Assistant. Custom integration for TV Mosaic CE. Monitoring is read-only. Explicit EPG refresh, permission-gated two-stage recording management, native and transcoded playback, and Google Cast playback are available. EPG-based recordings can be explicitly scheduled and recurring recording rules can be activated/deactivated. No tuner configuration or global server settings are changed.
 
 ## ⚠️ Experimental software / Proof of Concept
 
@@ -59,7 +59,7 @@ A sortable Home Assistant flex-table-card example is in `examples/recordings-das
 
 After updating the integration and restarting Home Assistant, register this dashboard resource once under **Settings → Dashboards → Resources → Add resource** (advanced mode may be necessary):
 
-- URL: `/tvmosaic_monitor/recordings-card-0.8.11.js`
+- URL: `/tvmosaic_monitor/recordings-card-0.8.12.js`
 - Type: JavaScript module
 
 Add a manual dashboard card using [examples/management-dashboard.yaml](examples/management-dashboard.yaml):
@@ -74,7 +74,7 @@ grid_options:
 
 The planned list shows the next 28 days; the archive discovers the built-in recorder and uses its date-sorted recorded-TV container, with paged reading for oversized responses. Both have search, sortable columns, paging and explicit refresh. An optional `entry_id` per card selects the Home Assistant config entry if multiple TV Mosaic servers are configured. The existing flex-table-card remains supported for read-only observation.
 
-The first confirmation displays exact titles and dates. The second confirmation offers three buttons, with the destructive action randomly placed left or right, never at the previous central Continue position. Both steps are enforced by short-lived, single-use, user- and config-entry-bound server tokens; the final token also binds the confirmation button position. Only HA administrators can use these commands. The server re-reads current objects before executing and never sends a schedule-removal command. The planned list cancels individual timers, optionally in batches; an active recording can be stopped in the archive, separately from deletion. Deletion is restricted to recorded-TV objects explicitly deletable and in a known non-running state. Multiple rows may be selected across pages and filters in both tables; up to 100 cancellations or deletions per action. Partial failures are reported; no automatic retry. An API acknowledgement is not proof of filesystem deletion; refresh the archive to verify. Use a disposable test recording before operating on valuable recordings.
+The first confirmation displays exact titles and dates. The second confirmation offers three buttons, with the destructive action randomly placed left or right, never at the previous central Continue position. Both steps are enforced by short-lived, single-use, user- and config-entry-bound server tokens; the final token also binds the confirmation button position. Since 0.8.12, HA administrators and users individually granted the corresponding action may use these commands. The server re-reads current objects before executing and never sends a schedule-removal command. The planned list cancels individual timers, optionally in batches; an active recording can be stopped in the archive, separately from deletion. Deletion is restricted to recorded-TV objects explicitly deletable and in a known non-running state. Multiple rows may be selected across pages and filters in both tables; up to 100 cancellations or deletions per action. Partial failures are reported; no automatic retry. An API acknowledgement is not proof of filesystem deletion; refresh the archive to verify. Use a disposable test recording before operating on valuable recordings.
 
 The production-year parser prefers a specific EPG country/year metadata line (e.g. "Dramedy, USA 2014") over the structured year if both disagree; arbitrary dates in plot text are ignored. Season and episode use explicit structured fields or explicit paired tags in the description, never guessed. No external metadata service is queried. Missing values remain blank.
 
@@ -205,7 +205,7 @@ Playback positions are fetched from `get_object_resume_info` in batches of up to
 
 Open **Play** for an archived/in-progress recording, or **Live** beside a channel. Choose native original quality (recommended for LAN players), or HLS transcoding (480p/720p/1080p). Then choose the dashboard player or direct link. For an optional HA media player (e.g. Kodi), set `player_entity: media_player.YOUR_ENTITY` on either card; this adds a playback target. External position is shown only when the entity reports a matching media URL. Browser playback uses Home Assistant's built-in HLS component if available, or native video support. The direct link remains available for VLC/Kodi if browser decoding or stream support fails. Thumbnails in the Info dialog are loaded only if supplied and supported.
 
-The relay uses unpredictable session-scoped capability URLs created only through the authenticated administrator websocket. Only TV Mosaic-supplied URLs on the configured host and same-origin HLS child links are accepted. It does not follow redirects or accept arbitrary user URLs, does not expose configured credentials, and limits sessions and playlist sizes. Treat playback links as private. A session expires after two minutes without traffic/keepalive (maximum 12 hours). Close the playback dialog to stop the live session; the backend uses its unique client ID exclusively, never a global stop or recording-stop command. Keep the dialog open when watching live in an external player. If the server does not acknowledge the stop, cleanup retries only that client ID. A sudden HA crash may still require resetting a stale stream on TV Mosaic. No recording is cancelled or deleted by playback.
+The relay uses unpredictable session-scoped capability URLs created only through the authenticated and authorized websocket. Only TV Mosaic-supplied URLs on the configured host and same-origin HLS child links are accepted. It does not follow redirects or accept arbitrary user URLs, does not expose configured credentials, and limits sessions and playlist sizes. Treat playback links as private. A session expires after two minutes without traffic/keepalive (maximum 12 hours). Close the playback dialog to stop the live session; the backend uses its unique client ID exclusively, never a global stop or recording-stop command. Keep the dialog open when watching live in an external player. If the server does not acknowledge the stop, cleanup retries only that client ID. A sudden HA crash may still require resetting a stale stream on TV Mosaic. No recording is cancelled or deleted by playback.
 
 Live TV combines `get_channels` and a bounded `search_epg` window with current / next programme information, playback and programme details. Radio and locked channels are not streamed (locked TV channels are shown with playback disabled). A missing or failed EPG read is explicitly indicated. Stream URLs, actual codec support, seek behaviour, server-side position changes, CORS-free relay and device cleanup still require real validation on TV Mosaic CE 8.0.0 and the installed HA frontend. The software remains an experimental proof of concept; use a test recording and a free tuner first.
 
@@ -397,3 +397,25 @@ If a confirmed timer cancellation returns an API error (such as the generic stat
 - **Mobile:** tighter spacing, fewer redundant rows and compact dialogs keep 44 CSS-pixel touch targets. The dedicated dashboard calculates the card height from the visual viewport and offsets, using the list as the scroll container. For very short/keyboard-constrained viewports it falls back to page scrolling. For best results, put only this card in a Home Assistant Panel view; a Sections view can add its own outer padding/scrolling. Actual scroll behavior depends on HA's layout and must be checked on the target device.
 
 Update the integration and restart Home Assistant. Replace the JavaScript dashboard resource with `/tvmosaic_monitor/recordings-card-0.8.11.js`, then reload the frontend (existing card YAML stays valid). Verify **Karte v0.8.11**. An optional full-width Panel configuration is shown in [examples/mobile-panel-dashboard.yaml](examples/mobile-panel-dashboard.yaml). Synthetic UI tests do not replace testing on the real TV Mosaic server and Android Home Assistant app.
+
+
+## Version 0.8.12: standard Home Assistant users and configurable access
+
+The dashboard resource is installed globally by an administrator. Every active, non-system Home Assistant user can use the dashboard by default, without administrator privileges or a separate resource. Both desktop and mobile cards use the same backend authorization rules:
+
+| Function | Standard user | Administrator |
+| --- | --- | --- |
+| List archived, planned and running recordings, Live TV, EPG and series rules | Yes | Yes |
+| Watch in-app or VLC through the Home Assistant relay; save resume position | Yes | Yes |
+| Google Cast | Yes, subject to Home Assistant media-player control permissions | Yes |
+| Schedule an individual recording | Yes | Yes |
+| Delete archive recordings | Individually grantable | Yes |
+| Cancel scheduled or stop running recordings | Individually grantable | Yes |
+| Create or enable/disable series recording rules | Individually grantable | Yes |
+| Technical stream diagnosis, direct TV Mosaic URL and direct player handoff | No | Yes |
+
+In **Settings → Devices & services → TV Mosaic Monitor → Configure**, choose allowed Home Assistant users if access should be limited, and grant each additional permission independently. If "Allow all active Home Assistant users" is on, newly created active human users can also view, play and schedule single recordings. Grants apply to the shared TV Mosaic archive and schedules, not only to recordings created by the selected user. Restricting access to specific users takes precedence over additional grants. The settings govern the TV Mosaic card/WebSocket API, not visibility of other HA entities or direct access to the original TV Mosaic server. Existing relay links remain private session capabilities and may remain usable until the session closes or expires.
+
+The backend enforces rights for every WebSocket action, including all confirmation stages. The UI also hides unauthorized actions. Existing two-stage confirmations, session ownership and HA Cast entity checks remain in force. Non-admin users receive relay URLs, not direct server URLs.
+
+Update the integration, restart Home Assistant, replace the existing global JavaScript resource with `/tvmosaic_monitor/recordings-card-0.8.12.js` and reload the frontend. No dashboard YAML change or resource setup for the individual user is required. Verify **Karte v0.8.12**. Test using a real non-admin HA account; automated tests cover the permission policy and synthetic card behavior, not a live Home Assistant/TV Mosaic installation.

@@ -135,5 +135,20 @@
         "name": "Refresh EPG"
       }
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "TV Mosaic user permissions",
+        "description": "Active Home Assistant users can view TV programmes and recordings, play them, save positions and schedule individual recordings by default. Administrators always have full access. Additional rights apply to the shared TV Mosaic archive and all users' recording schedules.",
+        "data": {
+          "allow_all_users": "Allow all active Home Assistant users",
+          "allowed_users": "Allowed users (if all users is turned off)",
+          "delete_users": "Delete stored recordings",
+          "cancel_users": "Cancel scheduled or stop running recordings",
+          "series_users": "Create, activate or deactivate series recording rules"
+        }
+      }
+    }
   }
 }

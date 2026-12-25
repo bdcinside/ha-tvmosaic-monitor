@@ -53,6 +53,34 @@ const freshContext={...context,window:{...context.window},customElements:{get:na
 vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../custom_components/tvmosaic_monitor/recordings-card.js'),'utf8'),freshContext);
 assert.ok(freshRegistry.get('tvmosaic-recordings-card-v2').prototype instanceof freshRegistry.get('tvmosaic-recordings-card-v8'));
 assert.ok(freshRegistry.get('tvmosaic-recordings-card').prototype instanceof freshRegistry.get('tvmosaic-recordings-card-v8'));
+// Authenticated ordinary accounts can use playback and the EPG, but only
+// explicitly granted destructive or recurring-rule controls are rendered.
+const restricted=new Card();
+restricted.setConfig({mode:'unified',cellspacing:2});
+restricted._hass={user:{id:'family',is_admin:false}};
+restricted.permissions={view:true,play:true,record:true,delete:false,cancel:false,stop:false,series_manage:false,diagnose:false,direct_url:false};
+const secArchive={id:'sec-a',kind:'archive',state:3,title:'Test',has_playback:true,can_delete:true};
+const secPlanned={id:'sec-p',kind:'planned',title:'Test',can_cancel:true,start:Math.floor(Date.now()/1000)+3600};
+const secRunning={id:'sec-r',kind:'active',state:0,title:'Test',has_playback:true};
+const secLabels=row=>{const el=new Element('div');restricted.appendRowActions(el,row);return el.children.map(x=>x.textContent).join('|')};
+assert.ok(secLabels(secArchive).includes('Play'));
+assert.ok(!secLabels(secArchive).includes('Löschen'));
+assert.ok(!secLabels(secPlanned).includes('Abbrechen'));
+assert.ok(!secLabels(secRunning).includes('Stoppen'));
+assert.equal(restricted.isSelectable(secArchive),false);
+assert.equal(restricted.batchAllowed,false);
+restricted.permissions.delete=true;
+assert.equal(restricted.isSelectable(secArchive),true);
+assert.ok(secLabels(secArchive).includes('Löschen'));
+assert.ok(!secLabels(secPlanned).includes('Abbrechen'));
+restricted.permissions.cancel=true;
+assert.equal(restricted.isSelectable(secPlanned),true);
+restricted.setConfig({mode:'series'});
+restricted.permissions={view:true,play:true,record:true,series_manage:false};
+assert.ok(!secLabels({id:'s',active:true,title:'Serie'}).includes('Deaktivieren'));
+restricted.permissions.series_manage=true;
+assert.ok(secLabels({id:'s',active:true,title:'Serie'}).includes('Deaktivieren'));
+console.log('Per-user UI permissions and independent destructive-action grants verified.');
 // Stub full table rendering; test container configuration and actual column definitions.
 const realRender=Card.prototype.render;
 Card.prototype.render=function(){};

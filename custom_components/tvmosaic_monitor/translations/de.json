@@ -135,5 +135,20 @@
         "name": "EPG aktualisieren"
       }
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "TV Mosaic – Benutzerberechtigungen",
+        "description": "Aktive Home-Assistant-Nutzer können standardmäßig Programme und Aufnahmen ansehen, abspielen, Positionen speichern und Einzelaufnahmen planen. Administratoren haben immer vollen Zugriff. Zusätzliche Rechte gelten für das gemeinsame Archiv und die Aufnahmetermine aller Nutzer.",
+        "data": {
+          "allow_all_users": "Alle aktiven Home-Assistant-Nutzer zulassen",
+          "allowed_users": "Zugelassene Nutzer (wenn alle Nutzer deaktiviert ist)",
+          "delete_users": "Gespeicherte Aufnahmen löschen",
+          "cancel_users": "Aufnahmetermine stornieren und laufende Aufnahmen stoppen",
+          "series_users": "Serienaufnahmen anlegen, aktivieren und deaktivieren"
+        }
+      }
+    }
   }
 }

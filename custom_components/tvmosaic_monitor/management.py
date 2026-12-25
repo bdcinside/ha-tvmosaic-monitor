@@ -8,6 +8,7 @@ from aiohttp import web
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.components.media_player import MediaPlayerEntityFeature
 from homeassistant.core import Context
+from homeassistant.auth.permissions.const import POLICY_CONTROL
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.network import get_url, NoURLAvailableError
 from homeassistant.helpers.event import async_track_time_interval
@@ -17,6 +18,7 @@ from homeassistant.components import websocket_api
 
 from .api import APIError, public_recording, number
 from .const import DOMAIN
+from .permissions import PermissionDenied, require_access
 
 from .playback import PlaybackStore, serve_media, external_playlist, cast_cors_headers, PREFIX
 from .cast import CastController
@@ -59,12 +61,10 @@ def server_header(coordinator):
 })
 @websocket_api.async_response
 async def websocket_manage(hass, connection, msg):
-    """Only HA administrators may list or change recordings."""
-    if not connection.user.is_admin:
-        connection.send_error(msg["id"], "unauthorized", "Administrator access required")
-        return
+    """List recordings and authorize each confirmation stage independently."""
     try:
         entry = resolve_entry(hass, msg.get("entry_id"))
+        permissions = require_access(connection.user, entry.options, "manage", msg)
         coordinator = entry.runtime_data
         client = coordinator.client
         store = hass.data[DOMAIN]["confirmations"]
@@ -72,7 +72,7 @@ async def websocket_manage(hass, connection, msg):
         operation, action = msg["operation"], msg["action"]
         if action == "list":
             rows = await fresh_rows(client, operation)
-            connection.send_result(msg["id"], {"entry_id": entry_id, "rows": [public_recording(r) for r in rows.values()], "server": server_header(coordinator)})
+            connection.send_result(msg["id"], {"entry_id": entry_id, "rows": [public_recording(r) for r in rows.values()], "server": server_header(coordinator), "permissions": permissions})
             return
         if action == "prepare":
             if operation == "stop" and len(msg.get("ids", [])) != 1:
@@ -109,6 +109,8 @@ async def websocket_manage(hass, connection, msg):
                         results.append({"id": row.id, "title": row.title, "ok": True})
             client._recordings_poll_at = None
         connection.send_result(msg["id"], {"entry_id": entry_id, "results": results})
+    except PermissionDenied as exc:
+        connection.send_error(msg["id"], "unauthorized", str(exc))
     except APIError as exc:
         connection.send_error(msg["id"], "tvmosaic_error", str(exc))
 
@@ -134,17 +136,15 @@ async def websocket_manage(hass, connection, msg):
 })
 @websocket_api.async_response
 async def websocket_playback(hass, connection, msg):
-    if not connection.user.is_admin:
-        connection.send_error(msg["id"], "unauthorized", "Administrator access required")
-        return
     try:
         # HA's websocket envelope uses "id" for the request number, so media IDs
         # are always passed as a one-item "ids" list, never overloading the envelope.
         entry = resolve_entry(hass, msg.get("entry_id"))
+        permissions = require_access(connection.user, entry.options, "playback", msg)
         coordinator, user = entry.runtime_data, connection.user.id
         client, store = coordinator.client, hass.data[DOMAIN]["playback"]
         action, token = msg["action"], msg.get("session")
-        result = {"entry_id":entry.entry_id}
+        result = {"entry_id":entry.entry_id, "permissions": permissions}
         if action == "live":
             rows, epg = await client.live_channels()
             result.update(rows=rows, epg_available=epg, server=server_header(coordinator))
@@ -173,20 +173,29 @@ async def websocket_playback(hass, connection, msg):
             if len(ids) != 1 or "kind" not in msg or "mode" not in msg:
                 raise APIError("Specify exactly one media item and playback mode")
             result.update(await store.open(client,user,entry.entry_id,msg["kind"],ids[0],msg["mode"],msg["height"]))
+            if not permissions["direct_url"]:
+                result.pop("url", None)
             if msg["sync"] and msg["kind"] == "recording":
                 session = store.owned(result["session"],user,entry.entry_id)
                 await store.enable_resume(session)
                 result.update(store.sync_info(session))
         elif action == "cast_list":
             result.update(hass.data[DOMAIN]["cast"].listing(user,entry.entry_id))
+            for key in ("players", "sessions"):
+                result[key] = [row for row in result[key] if connection.user.permissions.check_entity(row["entity_id"], POLICY_CONTROL)]
         elif action == "cast_start":
             ids = msg.get("ids", [])
             if len(ids) != 1 or msg.get("kind") not in ("live","recording") or not msg.get("player"):
                 raise APIError("Select exactly one recording or channel and one Google-Cast player")
+            if not connection.user.permissions.check_entity(msg["player"], POLICY_CONTROL):
+                raise PermissionDenied("Keine Berechtigung für dieses Cast-Gerät.")
             result["cast"] = await hass.data[DOMAIN]["cast"].start(
                 client,user,entry.entry_id,msg["player"],msg["kind"],ids[0],
                 msg.get("title","TV Mosaic"),msg["height"],msg["resume"],msg["replace"])
         elif action == "cast_control":
+            session = store.owned(token,user,entry.entry_id)
+            if not session.cast_entity or not connection.user.permissions.check_entity(session.cast_entity, POLICY_CONTROL):
+                raise PermissionDenied("Keine Berechtigung für dieses Cast-Gerät.")
             result["cast"] = await hass.data[DOMAIN]["cast"].control(
                 user,entry.entry_id,token,msg.get("command"),msg.get("value"))
         elif action == "keepalive":
@@ -208,6 +217,8 @@ async def websocket_playback(hass, connection, msg):
                 raise APIError("Only a local playing recording may save a position")
             result["position"] = await store.save_resume(session,msg["position"])
         connection.send_result(msg["id"],result)
+    except PermissionDenied as exc:
+        connection.send_error(msg["id"], "unauthorized", str(exc))
     except APIError as exc:
         connection.send_error(msg["id"], "tvmosaic_error", str(exc))
 
@@ -219,18 +230,19 @@ async def websocket_playback(hass, connection, msg):
 @websocket_api.async_response
 async def websocket_series(hass, connection, msg):
     """List recurring recording rules; changes use the separate guide command."""
-    if not connection.user.is_admin:
-        connection.send_error(msg["id"], "unauthorized", "Administrator access required")
-        return
     try:
         entry = resolve_entry(hass, msg.get("entry_id"))
+        permissions = require_access(connection.user, entry.options, "series", msg)
         coordinator = entry.runtime_data
         rows, timers_available = await coordinator.client.list_series_schedules()
         connection.send_result(msg["id"], {
             "entry_id": entry.entry_id, "rows": rows,
             "timers_available": timers_available,
+            "permissions": permissions,
             "server": server_header(coordinator),
         })
+    except PermissionDenied as exc:
+        connection.send_error(msg["id"], "unauthorized", str(exc))
     except APIError as exc:
         connection.send_error(msg["id"], "tvmosaic_error", str(exc))
 
@@ -256,18 +268,16 @@ async def websocket_series(hass, connection, msg):
 })
 @websocket_api.async_response
 async def websocket_guide(hass, connection, msg):
-    """Administrator-only EPG read, scheduling and two-stage series state changes."""
-    if not connection.user.is_admin:
-        connection.send_error(msg["id"], "unauthorized", "Administrator access required")
-        return
+    """Authorized EPG read, scheduling and two-stage series state changes."""
     try:
         entry = resolve_entry(hass, msg.get("entry_id"))
+        permissions = require_access(connection.user, entry.options, "guide", msg)
         coordinator = entry.runtime_data
         guide = coordinator.guide
         store = hass.data[DOMAIN]["confirmations"]
         user, entry_id = connection.user.id, entry.entry_id
         action = msg["action"]
-        result = {"entry_id": entry_id}
+        result = {"entry_id": entry_id, "permissions": permissions}
         if action == "channels":
             result.update(channels=await guide.channels())
         elif action == "browse":
@@ -309,6 +319,8 @@ async def websocket_guide(hass, connection, msg):
                     observed = await guide.change_series(sid, expected, fingerprint)
                 result.update(acknowledged=True, observed=observed)
         connection.send_result(msg["id"], result)
+    except PermissionDenied as exc:
+        connection.send_error(msg["id"], "unauthorized", str(exc))
     except APIError as exc:
         connection.send_error(msg["id"], "tvmosaic_error", str(exc))
 
@@ -317,7 +329,7 @@ class PlaybackView(HomeAssistantView):
     url = PREFIX + "/{token}/{key}"
     name = "api:tvmosaic_monitor:playback"
     # Browser media elements cannot send HA's bearer header. The separate
-    # cryptographic session capability is issued only over administrator WS.
+    # cryptographic session capability is issued only over authorized, authenticated WS.
     requires_auth = False
 
     def __init__(self, store):
@@ -371,6 +383,7 @@ async def async_setup_management(hass):
         StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.9.js", str(Path(__file__).parent / "recordings-card.js"), False),
         StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.10.js", str(Path(__file__).parent / "recordings-card.js"), False),
         StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.11.js", str(Path(__file__).parent / "recordings-card.js"), False),
+        StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.12.js", str(Path(__file__).parent / "recordings-card.js"), False),
         StaticPathConfig(f"/{DOMAIN}/hls-light-1.6.13.js", str(Path(__file__).parent / "vendor" / "hls-light-1.6.13.js"), True),
         StaticPathConfig(f"/{DOMAIN}/mpegts-1.8.2.js", str(Path(__file__).parent / "vendor" / "mpegts-1.8.2.js"), True),
     ])
@@ -386,6 +399,9 @@ async def async_setup_management(hass):
                 if entry.platform == "cast" and entry.entity_id.startswith("media_player.") and not entry.disabled_by}
 
     async def cast_invoke(entity, action, data, user):
+        account = await hass.auth.async_get_user(user)
+        if account is None or not account.is_active or not account.permissions.check_entity(entity, POLICY_CONTROL):
+            raise PermissionDenied("Keine Berechtigung für dieses Cast-Gerät.")
         await hass.services.async_call("media_player",action,{"entity_id":entity,**data},
                                       blocking=True,context=Context(user_id=user))
 

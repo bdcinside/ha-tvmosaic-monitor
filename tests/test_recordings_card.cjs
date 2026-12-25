@@ -309,8 +309,7 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   mixedInfo.find(el=>el.attributes['aria-label']==='Info schließen').dispatch('click');
   unified.shadowRoot.find(el=>el.className==='kind-live').find(el=>el.textContent==='▶ Live').dispatch('click');
   const mixedDialog=unified.shadowRoot.find(el=>el.className==='player-dialog');mixedDialog.isConnected=true;
-  mixedDialog.find(el=>el.attributes['aria-label']==='Native Wiedergabe').value='link';
-  mixedDialog.find(el=>el.textContent==='▶ Nativ / LAN').dispatch('click');
+  mixedDialog.find(el=>el.textContent==='▶ VLC').dispatch('click');
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(mergedCalls.find(c=>c[0]==='open')[1].kind,'live');
   assert.equal(mergedCalls.find(c=>c[0]==='open')[1].ids[0],'same');
@@ -356,12 +355,11 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   const playerDialog=liveCard.shadowRoot.find(el=>el.className==='player-dialog');playerDialog.isConnected=true;
   assert.ok(playerDialog.find(el=>el.className==='play-advanced').open===false);
   const choices=playerDialog.find(el=>el.className==='play-actions');
-  assert.ok(choices.find(el=>el.textContent==='▶ Nativ / LAN'));
+  assert.equal(choices.find(el=>el.textContent==='▶ Nativ / LAN'),undefined);
   assert.ok(choices.find(el=>el.textContent==='▶ Transcodiert / In App'));
-  assert.equal(playerDialog.find(el=>el.attributes['aria-label']==='Native Wiedergabe').value,'browser');
-  playerDialog.find(el=>el.attributes['aria-label']==='Native Wiedergabe').value='link';
+  assert.equal(playerDialog.find(el=>el.attributes['aria-label']==='Native Wiedergabe'),undefined);
   assert.equal(playbackCalls.some(r=>r[0]==='open'),false,'Opening dialog does not tune a channel');
-  choices.find(el=>el.textContent==='▶ Nativ / LAN').dispatch('click');
+  choices.find(el=>el.textContent==='▶ VLC').dispatch('click');
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(playbackCalls.filter(r=>r[0]==='open').length,1);
   assert.equal(playbackCalls.find(r=>r[0]==='open')[1].kind,'live');
@@ -441,28 +439,21 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   assert.equal(playbackCalls.filter(r=>r[0]==='open').at(-1)[1].height,720);
   highDialog.find(el=>el.attributes['aria-label']==='Live-Wiedergabe beenden').dispatch('click');
   await new Promise(resolve=>setImmediate(resolve));
-  // Expert original-in-browser attempt is opt-in and does not request transcoding.
+  // The unreliable embedded native option is removed. Live HLS has an
+  // explicit stop button and no misleading recording skip controls.
   liveCard.shadowRoot.find(el=>el.textContent==='▶ Live').dispatch('click');
-  const nativeDialog=liveCard.shadowRoot.find(el=>el.className==='player-dialog');nativeDialog.isConnected=true;
-  const nativeEvents={};let nativeDestroyed=false;
-  liveCard.nativeLibrary=async()=>({
-    isSupported:()=>true,getFeatureList:()=>({mseLivePlayback:true}),Events:{ERROR:'error',MEDIA_INFO:'media'},
-    createPlayer:source=>{assert.equal(source.type,'mpegts');assert.equal(source.isLive,true);return {
-      on:(event,fn)=>nativeEvents[event]=fn,attachMediaElement:()=>{},load:()=>{},play:()=>Promise.resolve(),
-      unload:()=>{},detachMediaElement:()=>{},destroy:()=>{nativeDestroyed=true}
-    }}
-  });
-  nativeDialog.find(el=>el.attributes['aria-label']==='Native Wiedergabe').value='browser';
-  nativeDialog.find(el=>el.textContent==='▶ Nativ / LAN').dispatch('click');
+  const liveStopDialog=liveCard.shadowRoot.find(el=>el.className==='player-dialog');liveStopDialog.isConnected=true;
+  liveStopDialog.find(el=>el.textContent==='▶ Transcodiert / In App').dispatch('click');
   await new Promise(resolve=>setImmediate(resolve));
-  assert.equal(playbackCalls.filter(r=>r[0]==='open').at(-1)[1].mode,'native');
-  assert.ok(nativeDialog.find(el=>el.tag==='video'));
-  nativeEvents.error();
+  assert.equal(liveStopDialog.find(el=>el.className==='play-jumps').hidden,true);
+  assert.equal(liveStopDialog.find(el=>el.className==='manual-resume').hidden,true);
+  assert.equal(liveStopDialog.find(el=>el.className==='stream-diagnostic').hidden,true);
+  liveStopDialog.find(el=>el.attributes['aria-label']==='Wiedergabe stoppen').dispatch('click');
   await new Promise(resolve=>setImmediate(resolve));
-  await new Promise(resolve=>setImmediate(resolve));
-  assert.equal(nativeDestroyed,true);
-  assert.equal(playbackCalls.filter(r=>r[0]==='open').at(-1)[1].mode,'transcoded','Native error triggers HLS fallback');
-  nativeDialog.find(el=>el.attributes['aria-label']==='Live-Wiedergabe beenden').dispatch('click');
+  assert.equal(liveStopDialog.find(el=>el.tag==='video'),undefined);
+  assert.equal(liveStopDialog.find(el=>el.className==='play-actions').hidden,false);
+  assert.equal(playbackCalls.at(-1)[0],'close');
+  liveStopDialog.find(el=>el.attributes['aria-label']==='Live-Wiedergabe beenden').dispatch('click');
   await new Promise(resolve=>setImmediate(resolve));
   unified.serverInfo={version:'8.0.0',free_gib:188.33,used_gib:1577.01,total_gib:1765.34,tuners_in_use:1,tuners_configured:2,tuners_detected:4};
   unified.progressCache.set('same',{position:1800,at:Date.now()});
@@ -613,6 +604,70 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   localDialog.find(el=>el.attributes['aria-label']==='Wiedergabe schließen').dispatch('click');
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(localCalls.find(c=>c[0]==='close')[1].position,53);
+  // Recording HLS: exact jumps, bounds, and no inferred resume point while seeking.
+  const seekCard=new Card();seekCard.setConfig({mode:'archive'});seekCard._hass={states:{}};
+  const seekCalls=[];let serverPosition=0;
+  seekCard.hlsLibrary=async()=>HlsMock;
+  seekCard.media=async(action,extra={})=>{
+    seekCalls.push([action,extra]);
+    if(action==='diagnose_recording')return {diagnostic:{duration_seconds:3600,container:'MPEG-TS (188 Byte)',reported_size_bytes:8000000,archive_size_value:8000000,nonzero_range:'confirmed',size_conflict:false,same_sample:false,probes:[{method:'HEAD',status:200,content_type:'video/mp2t',content_length:8000000,accept_ranges:'bytes'},{method:'GET',requested_range:'bytes=4000000-4004095',status:206,content_range:'bytes 4000000-4004095/8000000',sample_bytes:4096,range_confirmed:true}]}};
+    if(action==='open')return {session:'seek-session',path:'/api/tvmosaic_monitor/playback/a/b',url:'http://192.168.2.50/rec',resume_position:serverPosition,sync_enabled:extra.sync,...(extra.mode==='native'?{external_path:'/api/tvmosaic_monitor/playback/a/b/stream.ts',playlist_path:'/api/tvmosaic_monitor/playback/a/b/stream.m3u'}:{})};
+    if(action==='save'||(action==='close'&&extra.position!=null)){serverPosition=extra.position;return {position:serverPosition}}
+    if(action==='manual_resume'){
+      if(extra.position!=null){if(extra.expected_position!==serverPosition)throw Error('Die Position wurde anderweitig verändert.');serverPosition=extra.position}
+      return {position:serverPosition};
+    }
+    return {};
+  };
+  seekCard.showPlayback({id:'complete',state:3,title:'Film',channel:'TV',has_playback:true,duration_seconds:3600});
+  const seekDialog=seekCard.shadowRoot.find(el=>el.className==='player-dialog');seekDialog.isConnected=true;
+  const diagnosticBox=seekDialog.find(el=>el.className==='stream-diagnostic');
+  const diagnosticButton=diagnosticBox.find(el=>el.textContent==='Streamdiagnose');
+  assert.equal(diagnosticBox.hidden,false);assert.equal(seekCalls.length,0);
+  diagnosticButton.dispatch('click');diagnosticButton.dispatch('click');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(seekCalls.length,1);assert.equal(seekCalls[0][0],'diagnose_recording');assert.equal(seekCalls[0][1].ids[0],'complete');
+  const diagReport=diagnosticBox.find(el=>el.tag==='textarea');
+  assert.equal(diagReport.hidden,false);assert.equal(diagReport.readOnly,true);
+  for(const expected of ['1:00:00','MPEG-TS (188 Byte)','8.000.000 Byte','HTTP 206','bytes 4000000-4004095/8000000','4096 Byte'])assert.ok(diagReport.value.includes(expected),expected);
+  diagnosticBox.find(el=>el.textContent==='Bericht kopieren').dispatch('click');assert.equal(diagReport.selected,true);
+  assert.ok(diagnosticBox.find(el=>el.textContent?.startsWith('Bericht markiert.')));
+  seekDialog.find(el=>el.textContent==='▶ Transcodiert / In App').dispatch('click');await new Promise(resolve=>setImmediate(resolve));
+  const seekVideo=seekDialog.find(el=>el.tag==='video');seekVideo.readyState=3;seekVideo.duration=3600;seekVideo.currentTime=900;seekVideo.paused=false;
+  seekVideo.seekable={length:1,start:()=>0,end:()=>3600};seekVideo.buffered={length:0};seekVideo.dispatch('playing');seekVideo.dispatch('canplay');
+  const jumpBar=seekDialog.find(el=>el.className==='play-jumps');assert.equal(jumpBar.hidden,false);
+  assert.deepEqual(jumpBar.children.map(el=>el.textContent),['−1 min','−10 s','+30 s','+5 min','+8 min']);
+  for(const [label,expected] of [['−1 min',840],['−10 s',830],['+30 s',860],['+5 min',1160],['+8 min',1640]]){
+    const btn=jumpBar.find(el=>el.textContent===label);assert.equal(btn.disabled,false);btn.dispatch('click');assert.equal(seekVideo.currentTime,expected);
+    assert.ok(jumpBar.children.every(el=>el.disabled));seekVideo.dispatch('seeked');await new Promise(resolve=>setImmediate(resolve));
+  }
+  seekVideo.currentTime=20;seekVideo.dispatch('canplay');jumpBar.find(el=>el.textContent==='−1 min').dispatch('click');assert.equal(seekVideo.currentTime,0);
+  seekVideo.dispatch('seeked');await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(jumpBar.find(el=>el.textContent==='−10 s').disabled,true);
+  seekVideo.currentTime=3580;seekVideo.dispatch('canplay');jumpBar.find(el=>el.textContent==='+8 min').dispatch('click');assert.equal(seekVideo.currentTime,3600);
+  seekVideo.dispatch('seeked');await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(jumpBar.find(el=>el.textContent==='+30 s').disabled,true);
+  seekVideo.currentTime=3450;seekVideo.seekable={length:1,start:()=>3400,end:()=>3500};seekVideo.dispatch('canplay');jumpBar.find(el=>el.textContent==='+5 min').dispatch('click');assert.equal(seekVideo.currentTime,3500);
+  seekVideo.dispatch('seeked');await new Promise(resolve=>setImmediate(resolve));
+  seekVideo.currentTime=3481;seekDialog.find(el=>el.attributes['aria-label']==='Wiedergabe stoppen').dispatch('click');await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(seekCalls.filter(c=>c[0]==='close').at(-1)[1].position,3481);
+  assert.equal(seekDialog.find(el=>el.tag==='video'),undefined);assert.equal(seekDialog.find(el=>el.className==='play-actions').hidden,false);
+  // VLC's original stream remains unchanged. Manual save is archive-only,
+  // fresh, bounded and requires an explicit user-entered time.
+  seekDialog.find(el=>el.textContent==='▶ VLC').dispatch('click');await new Promise(resolve=>setImmediate(resolve));
+  assert.ok(seekDialog.find(el=>el.textContent==='▶ In VLC öffnen'));
+  assert.equal(seekDialog.find(el=>el.className==='play-jumps').hidden,true);
+  const manual=seekDialog.find(el=>el.className==='manual-resume');assert.equal(manual.hidden,false);
+  manual.open=true;manual.dispatch('toggle');await new Promise(resolve=>setImmediate(resolve));
+  const manualInput=manual.find(el=>el.tag==='input'),manualSave=manual.find(el=>el.textContent==='Position speichern');
+  assert.equal(manualInput.value,'0:58:01');manualInput.value='1:01:00';manualInput.dispatch('input');assert.equal(manualSave.disabled,true);
+  manualInput.value='0:23:15';manualInput.dispatch('input');assert.equal(manualSave.disabled,false);manualSave.dispatch('click');await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(serverPosition,1395);assert.equal(seekCalls.filter(c=>c[0]==='manual_resume').at(-1)[1].expected_position,3481);
+  serverPosition=1440;manualInput.value='25:00';manualInput.dispatch('input');manualSave.dispatch('click');await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(serverPosition,1440);assert.equal(manualSave.disabled,true);
+  manual.find(el=>el.textContent==='Neu laden').dispatch('click');await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(manualInput.value,'25:00');manualSave.dispatch('click');await new Promise(resolve=>setImmediate(resolve));assert.equal(serverPosition,1500);
+  seekDialog.find(el=>el.attributes['aria-label']==='Wiedergabe schließen').dispatch('click');await new Promise(resolve=>setImmediate(resolve));
   // Start cast via server-managed websocket; browser never opens a local stream.
   const remote=new Card();remote.setConfig({mode:'unified'});remote._hass={states:{}};
   const remoteCalls=[];
@@ -948,5 +1003,5 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
     console.log('EPG timeline: all-sender keyword gate, sender selection, chronological bounded windows, scroll expansion, deduplication, record refresh, restored position, date jump, scoped search, clear-to-browse, stale response protection and mobile parity verified.');
   }
   console.log('Tabbed dashboard, lazy loading, persistent independent views, scroll and EPG recording state, non-disruptive refresh and colour scheme verified.');
-  console.log('EPG scope, minimum search, clear X, recording margins, instant and series actions, staged rule toggle, Native MPEG-TS fallback, automatic resume, persistent cast controls, Unified Live TV, persisted category visibility, collision-safe playback, live failure isolation, and recording card: version alias, active mode, multi-selection, keyboard isolation, moved confirmation, safe cancellation, stable search, unified rows, collision-safe selection, programme info, category filters, hidden-selection safety refresh persistence, live listing, explicit playback, session release server header, storage warning thresholds top-right info closure and simplified playback defaults verified.');
+  console.log('EPG scope, minimum search, clear X, recording margins, instant and series actions, staged rule toggle, HLS skip controls, explicit stop and manual resume, on-demand stream diagnosis, dedicated native VLC handoff, automatic resume, persistent cast controls, Unified Live TV, persisted category visibility, collision-safe playback, live failure isolation, and recording card: version alias, active mode, multi-selection, keyboard isolation, moved confirmation, safe cancellation, stable search, unified rows, collision-safe selection, programme info, category filters, hidden-selection safety refresh persistence, live listing, explicit playback, session release server header, storage warning thresholds top-right info closure and simplified playback defaults verified.');
 })().catch(err=>{console.error(err);process.exitCode=1});

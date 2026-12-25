@@ -36,6 +36,11 @@ def channels():
 
 
 class ParserTest(unittest.TestCase):
+    def test_detect_stream_container_from_sample(self):
+        self.assertEqual(playback.detect_container(b"\x00\x00\x00\x18ftypisom"), "MP4 / ISO-BMFF")
+        self.assertEqual(playback.detect_container((b"\x47"+b"\x00"*187)*5), "MPEG-TS (188 Byte)")
+        self.assertEqual(playback.detect_container((b"\x00"*4+b"\x47"+b"\x00"*187)*5), "MPEG-TS (192 Byte)")
+        self.assertEqual(playback.detect_container(b"\x47nothing else"), "Unbekannt")
     def test_archive_urls_are_private(self):
         row=archive()
         self.assertIn("rec?id=1",row.playback_url)
@@ -88,6 +93,32 @@ class PlaybackTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(api.APIError):
             await self.client.set_resume_position("record1",4000)
 
+    async def test_manual_resume_without_stream_and_expected_position(self):
+        self.assertEqual(await self.store.manual_resume(self.client,"entry","record1"),1800)
+        self.assertEqual(await self.store.manual_resume(self.client,"entry","record1",125,1800),125)
+        self.assertEqual(self.calls[-1],("set_object_resume_info",{"object_id":"record1","pos":"125"}))
+        self.assertEqual(self.store.sessions,{})
+        self.assertNotIn("play_channel",[c[0] for c in self.calls])
+        with self.assertRaises(api.APIError):
+            await self.store.manual_resume(self.client,"entry","record1",126,100)
+        with self.assertRaises(api.APIError):
+            await self.store.manual_resume(self.client,"entry","record1",3601,1800)
+        with self.assertRaises(api.APIError):
+            await self.store.manual_resume(self.client,"entry","unknown",100,1800)
+        with self.assertRaises(api.APIError):
+            await self.store.manual_resume(self.client,"entry","record1",100,None)
+        self.assertEqual(len([c for c in self.calls if c[0]=="set_object_resume_info"]),1)
+
+    async def test_manual_resume_does_not_conflict_with_auto_sync(self):
+        result=await self.store.open(self.client,"user","entry","recording","record1","transcoded")
+        session=self.store.owned(result["session"],"user","entry")
+        await self.store.enable_resume(session)
+        with self.assertRaises(api.APIError):
+            await self.store.manual_resume(self.client,"entry","record1",100,1800)
+        self.assertNotIn("set_object_resume_info",[c[0] for c in self.calls])
+        await self.store.close(session)
+        self.assertEqual(await self.store.manual_resume(self.client,"entry","record1",100,1800),100)
+
     async def test_native_transcode_and_scope(self):
         native=await self.store.open(self.client,"user","entry","recording","record1","native")
         self.assertEqual(native["url"],"http://192.168.2.50:9270/rec?id=1")
@@ -111,6 +142,86 @@ class PlaybackTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(web.HTTPNotFound):
             self.store.lookup(result["session"],key)
         self.assertEqual(self.calls,[],"Closing a stored recording stream must not stop or delete recordings")
+
+    async def test_diagnose_archive_bounded_http_ranges_without_playback(self):
+        requests=[]; reads=[]
+        size=8_000_000
+        sample=((b"\x47"+b"\x01"*187)*22)[:4096]
+        class Content:
+            def __init__(self,data): self.data=data
+            async def read(self,n):
+                reads.append(n); chunk=self.data[:min(n,777)];self.data=self.data[len(chunk):];return chunk
+        class Response:
+            def __init__(self,status,headers,data=b""):
+                self.status=status;self.headers=headers;self.content=Content(data)
+            async def __aenter__(self): return self
+            async def __aexit__(self,*exc): return False
+        class HttpClient:
+            def head(self,url,**kwargs):
+                requests.append(("HEAD",url,kwargs));return Response(200,{"Content-Type":"application/octet-stream","Content-Length":str(size),"Accept-Ranges":"bytes","Set-Cookie":"SECRET"})
+            def get(self,url,**kwargs):
+                requests.append(("GET",url,kwargs));start,end=map(int,kwargs["headers"]["Range"][6:].split("-"))
+                data=sample if start==0 else b"\x02"*4096
+                return Response(206,{"Content-Type":"application/octet-stream","Content-Length":"4096","Content-Range":f"bytes {start}-{end}/{size}","Accept-Ranges":"bytes"},data)
+        self.client.session=HttpClient()
+        result=await self.store.diagnose_recording(self.client,"record1")
+        self.assertEqual(result["duration_seconds"],3600)
+        self.assertEqual(result["container"],"MPEG-TS (188 Byte)")
+        self.assertEqual(result["reported_size_bytes"],size)
+        self.assertEqual(result["nonzero_range"],"confirmed")
+        self.assertFalse(result["same_sample"])
+        self.assertEqual([x[0] for x in requests],["HEAD","GET","GET"])
+        self.assertEqual(requests[-1][2]["headers"]["Range"],"bytes=4000000-4004095")
+        self.assertTrue(all(not r[2]["allow_redirects"] for r in requests))
+        self.assertTrue(all(r[2]["headers"]["Accept-Encoding"]=="identity" for r in requests))
+        self.assertTrue(all(0<n<=4096 for n in reads))
+        self.assertEqual(sum(p["sample_bytes"] for p in result["probes"]),8192)
+        self.assertEqual(self.store.sessions,{})
+        self.assertEqual(self.calls,[])
+        self.assertNotIn("SECRET",str(result));self.assertNotIn("192.168",str(result));self.assertNotIn("rec?id=1",str(result))
+
+    async def test_diagnose_ignored_range_and_unsupported_head(self):
+        requests=[]; received=[]
+        class Content:
+            async def read(self,n):
+                received.append(n); return (b"\x00\x00\x00\x18ftypisom"+b"x"*10000)[:n]
+        class Response:
+            def __init__(self,status,headers): self.status=status;self.headers=headers;self.content=Content()
+            async def __aenter__(self): return self
+            async def __aexit__(self,*exc): return False
+        class HttpClient:
+            def head(self,url,**kwargs):
+                requests.append(("HEAD",None));return Response(405,{})
+            def get(self,url,**kwargs):
+                requests.append(("GET",kwargs["headers"]["Range"]))
+                return Response(200,{"Content-Type":"video/mp4","Transfer-Encoding":"chunked"})
+        self.client.session=HttpClient()
+        report=await self.store.diagnose_recording(self.client,"record1")
+        self.assertEqual(report["container"],"MP4 / ISO-BMFF")
+        self.assertEqual(report["nonzero_range"],"ignored")
+        self.assertIsNone(report["reported_size_bytes"])
+        self.assertTrue(report["same_sample"])
+        self.assertEqual(requests,[("HEAD",None),("GET","bytes=0-4095"),("GET","bytes=1048576-1052671")])
+        self.assertEqual(received,[4096,4096])
+        self.assertEqual(self.store.sessions,{})
+
+    async def test_diagnose_rejects_bad_range_and_unknown_recording(self):
+        class Content:
+            async def read(self,n): return b"x"*n
+        class Response:
+            status=206;headers={"Content-Type":"video/mp4","Content-Range":"bytes 0-4095/100000","Content-Length":"4096"};content=Content()
+            async def __aenter__(self): return self
+            async def __aexit__(self,*exc): return False
+        class HttpClient:
+            def head(self,url,**kwargs): return Response()
+            def get(self,url,**kwargs): return Response()
+        self.client.session=HttpClient()
+        result=await self.store.diagnose_recording(self.client,"record1")
+        self.assertEqual(result["nonzero_range"],"unconfirmed")
+        self.assertFalse(result["probes"][-1]["range_confirmed"])
+        with self.assertRaises(api.APIError): await self.store.diagnose_recording(self.client,"https://example.test/other")
+        async with self.store.diagnostic_lock:
+            with self.assertRaises(api.APIError): await self.store.diagnose_recording(self.client,"record1")
 
     async def test_default_quality_and_vlc_playlist_scope(self):
         transcoded = await self.store.open(self.client, "user", "entry", "recording", "record1", "transcoded")

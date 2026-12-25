@@ -116,7 +116,7 @@ async def websocket_manage(hass, connection, msg):
 
 @websocket_api.websocket_command({
     vol.Required("type"): f"{DOMAIN}/playback",
-    vol.Required("action"): vol.In(("live", "resume", "capabilities", "open", "close", "keepalive", "save", "cast_list", "cast_start", "cast_control")),
+    vol.Required("action"): vol.In(("live", "resume", "manual_resume", "diagnose_recording", "capabilities", "open", "close", "keepalive", "save", "cast_list", "cast_start", "cast_control")),
     vol.Optional("entry_id"): str,
     vol.Optional("ids"): vol.All([vol.All(str, vol.Length(min=1, max=512))], vol.Length(max=50)),
     vol.Optional("kind"): vol.In(("recording", "live", "thumbnail")),
@@ -124,6 +124,7 @@ async def websocket_manage(hass, connection, msg):
     vol.Optional("height", default=480): vol.In((480,720,1080)),
     vol.Optional("session"): vol.All(str, vol.Length(min=1,max=128)),
     vol.Optional("position"): vol.All(int, vol.Range(min=1, max=86400)),
+    vol.Optional("expected_position"): vol.All(int, vol.Range(min=0, max=86400)),
     vol.Optional("sync", default=False): bool,
     vol.Optional("resume", default=True): bool,
     vol.Optional("replace", default=False): bool,
@@ -153,6 +154,17 @@ async def websocket_playback(hass, connection, msg):
             known = [rid for rid in ids if rid in client.archive_items]
             positions = await asyncio.gather(*(client.resume_position(rid) for rid in known))
             result["positions"] = dict(zip(known, positions))
+        elif action == "manual_resume":
+            ids = msg.get("ids", [])
+            if len(ids) != 1:
+                raise APIError("Select exactly one archived recording")
+            result["position"] = await store.manual_resume(client, entry.entry_id, ids[0],
+                msg.get("position"), msg.get("expected_position"))
+        elif action == "diagnose_recording":
+            ids = msg.get("ids", [])
+            if len(ids) != 1:
+                raise APIError("Select exactly one archived recording")
+            result["diagnostic"] = await store.diagnose_recording(client, ids[0])
         elif action == "capabilities":
             caps = await client.request("get_streaming_capabilities")
             result["caps"] = {name:number(caps.findtext(name)) for name in
@@ -356,6 +368,7 @@ async def async_setup_management(hass):
         StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.5.js", str(Path(__file__).parent / "recordings-card.js"), False),
         StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.6.js", str(Path(__file__).parent / "recordings-card.js"), False),
         StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.7.js", str(Path(__file__).parent / "recordings-card.js"), False),
+        StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.8.js", str(Path(__file__).parent / "recordings-card.js"), False),
         StaticPathConfig(f"/{DOMAIN}/hls-light-1.6.13.js", str(Path(__file__).parent / "vendor" / "hls-light-1.6.13.js"), True),
         StaticPathConfig(f"/{DOMAIN}/mpegts-1.8.2.js", str(Path(__file__).parent / "vendor" / "mpegts-1.8.2.js"), True),
     ])

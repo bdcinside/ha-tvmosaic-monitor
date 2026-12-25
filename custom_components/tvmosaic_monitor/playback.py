@@ -21,6 +21,8 @@ MAX_LIFETIME = 12 * 3600
 MAX_SESSIONS = 32
 MAX_LINKS = 8192
 MAX_PLAYLIST = 2 * 1024 * 1024
+DIAGNOSTIC_SAMPLE = 4096
+MAX_SAFE_BYTES = 2**53 - 1
 PREFIX = "/api/tvmosaic_monitor/playback"
 
 
@@ -41,6 +43,103 @@ def local_url(client, value: str, *, origin=None) -> URL:
         return url
     except (TypeError, ValueError):
         raise APIError("Unsupported media URL from TV Mosaic") from None
+
+
+def _diagnostic_integer(value):
+    value = str(value or "")
+    if not re.fullmatch(r"\d{1,16}", value):
+        return None
+    result = int(value)
+    return result if result <= MAX_SAFE_BYTES else None
+
+
+def _diagnostic_range(value):
+    """Return only a syntactically valid range, never arbitrary header text."""
+    match = re.fullmatch(r"bytes (\d{1,16})-(\d{1,16})/(\d{1,16}|\*)", str(value or ""), re.I)
+    if not match:
+        return None
+    start, end = (_diagnostic_integer(x) for x in match.group(1, 2))
+    total = _diagnostic_integer(match.group(3))
+    if start is None or end is None or end < start or (match.group(3) != "*" and (total is None or end >= total)):
+        return None
+    return start, end, total
+
+
+def _diagnostic_token(value):
+    value = str(value or "").split(";", 1)[0].strip().lower()
+    return value if re.fullmatch(r"[a-z0-9!#$&^_.+\-/]{1,80}", value) else None
+
+
+def detect_container(sample):
+    """Conservative magic-byte detection on an initial uncompressed sample."""
+    if len(sample) >= 12 and sample[4:8] == b"ftyp":
+        return "MP4 / ISO-BMFF"
+    if sample.startswith(b"\x1a\x45\xdf\xa3"):
+        return "Matroska / WebM"
+    if sample.startswith(b"\x00\x00\x01\xba"):
+        return "MPEG-PS"
+    for stride in (188, 192, 204):
+        for offset in range(min(stride, max(0, len(sample) - 3 * stride))):
+            if all(sample[offset + stride * i] == 0x47 for i in range(4)):
+                return f"MPEG-TS ({stride} Byte)"
+    return "Unbekannt"
+
+
+async def _diagnostic_probe(client, upstream, method, byte_range=None):
+    """HEAD or a bounded GET. Do not follow redirects or disclose raw URLs/headers."""
+    report = {"method": method, "requested_range": None, "status": None,
+              "content_type": None, "content_length": None, "content_range": None,
+              "range_total": None, "accept_ranges": None, "transfer_encoding": None,
+              "content_encoding": None, "sample_bytes": 0, "range_confirmed": None}
+    headers = {"Accept-Encoding": "identity", "Cache-Control": "no-cache"}
+    if byte_range is not None:
+        start, end = byte_range
+        report["requested_range"] = headers["Range"] = f"bytes={start}-{end}"
+        report["range_confirmed"] = False
+    sample = bytearray()
+    auth = client.auth if upstream.origin() == client.url.origin() else None
+    request = client.session.head if method == "HEAD" else client.session.get
+    try:
+        async with asyncio.timeout(7):
+            async with request(upstream, headers=headers, auth=auth, allow_redirects=False,
+                               timeout=aiohttp.ClientTimeout(total=7, connect=3, sock_read=3),
+                               auto_decompress=False) as response:
+                report["status"] = response.status
+                for name in ("content_type", "accept_ranges", "transfer_encoding", "content_encoding"):
+                    report[name] = _diagnostic_token(response.headers.get(name.replace("_", "-").title()))
+                report["content_length"] = _diagnostic_integer(response.headers.get("Content-Length"))
+                parsed = _diagnostic_range(response.headers.get("Content-Range"))
+                if parsed:
+                    first, last, total = parsed
+                    report["content_range"] = f"bytes {first}-{last}/{total if total is not None else '*'}"
+                    report["range_total"] = total
+                elif response.status == 416:
+                    unsatisfied = re.fullmatch(r"bytes \*/(\d{1,16})", str(response.headers.get("Content-Range") or ""), re.I)
+                    total = _diagnostic_integer(unsatisfied.group(1)) if unsatisfied else None
+                    if total is not None:
+                        report["content_range"] = f"bytes */{total}"
+                        report["range_total"] = total
+                if method == "GET" and response.status in (200, 206):
+                    # The server may ignore Range and send the entire recording.
+                    # Only consume up to 4 KiB, then close the response promptly.
+                    limit = min(DIAGNOSTIC_SAMPLE, end - start + 1)
+                    while len(sample) < limit:
+                        chunk = await response.content.read(limit - len(sample))
+                        if not chunk:
+                            break
+                        sample.extend(chunk[:limit - len(sample)])
+                    report["sample_bytes"] = len(sample)
+                    if response.status == 206 and parsed:
+                        first, last, _ = parsed
+                        length = last - first + 1
+                        report["range_confirmed"] = (first == start and last <= end and len(sample) == length and
+                            report["content_length"] in (None, length))
+    except asyncio.TimeoutError:
+        report["error"] = "Zeitüberschreitung"
+    except aiohttp.ClientError:
+        report["error"] = "HTTP-Verbindung fehlgeschlagen"
+    report["sample_bytes"] = len(sample)
+    return report, bytes(sample)
 
 
 @dataclass
@@ -105,7 +204,59 @@ class PlaybackStore:
         self.sessions: dict[str, Session] = {}
         self.lock = asyncio.Lock()
         self.resume_lock = asyncio.Lock()
+        self.diagnostic_lock = asyncio.Lock()
         self.resume_owners: dict[tuple[str, str], str] = {}
+
+    async def diagnose_recording(self, client, object_id):
+        """One on-demand, read-only test of a known archived native recording."""
+        row = client.archive_items.get(object_id)
+        if row is None or row.state not in (2, 3) or not row.playback_url:
+            raise APIError("Streamdiagnose nur für gespeicherte Aufnahmen mit Originalstream verfügbar.")
+        upstream = local_url(client, row.playback_url)
+        if self.diagnostic_lock.locked():
+            raise APIError("Eine Streamdiagnose läuft bereits. Bitte kurz warten.")
+        async with self.diagnostic_lock:
+            head, _ = await _diagnostic_probe(client, upstream, "HEAD")
+            prefix, sample = await _diagnostic_probe(client, upstream, "GET", (0, DIAGNOSTIC_SAMPLE - 1))
+            sizes = []
+            if head["status"] == 200 and head["content_length"] is not None:
+                sizes.append(head["content_length"])
+            if prefix["status"] == 200 and prefix["content_length"] is not None:
+                sizes.append(prefix["content_length"])
+            if prefix["status"] in (206, 416) and prefix["range_total"] is not None:
+                sizes.append(prefix["range_total"])
+            size = sizes[-1] if sizes else None
+            if size is not None and size < len(sample):
+                # Misleading HEAD (e.g. zero length) must not prevent a
+                # nonzero request if the original stream delivered data.
+                size = None
+            probe = None
+            same_sample = None
+            # Ask for a small slice in the middle if size is known, otherwise
+            # at a nonzero offset. Never tune a channel or allocate a relay.
+            if size is None or size > 1:
+                start = max(1, size // 2) if size is not None else 1024 * 1024
+                end = start + DIAGNOSTIC_SAMPLE - 1
+                if size is not None:
+                    end = min(end, size - 1)
+                probe, other = await _diagnostic_probe(client, upstream, "GET", (start, end))
+                if probe["status"] in (206, 416) and probe["range_total"] is not None:
+                    sizes.append(probe["range_total"])
+                if sample and len(sample) == len(other):
+                    same_sample = sample == other
+            outcome = ("not_tested" if probe is None else
+                       "confirmed" if probe["range_confirmed"] else
+                       "ignored" if probe["status"] == 200 else "unconfirmed")
+            # A provider header is not a verified format. Inspect only the
+            # initial payload when returned with an identity encoding.
+            container = (detect_container(sample) if prefix["content_encoding"] in (None, "identity") and
+                         (prefix["status"] == 200 or prefix["range_confirmed"]) else "Unbekannt")
+            return {"duration_seconds": row.duration_seconds,
+                    "container": container, "reported_size_bytes": sizes[-1] if sizes else None,
+                    "archive_size_value": row.size,
+                    "size_conflict": len(set(sizes)) > 1 or any(n < len(sample) for n in sizes),
+                    "nonzero_range": outcome, "same_sample": same_sample,
+                    "probes": [head, prefix] + ([probe] if probe is not None else [])}
 
     async def open(self, client, user, entry, kind, object_id, mode, height=480):
         async with self.lock:
@@ -232,6 +383,28 @@ class PlaybackStore:
                 raise APIError(session.sync_message)
             await session.client.set_resume_position(session.object_id, position)
             session.sync_baseline = position
+            return position
+
+    async def manual_resume(self, client, entry, object_id, position=None, expected=None):
+        """Explicit archive-only position edit, without a playback session."""
+        async with self.resume_lock:
+            row = client.archive_items.get(object_id)
+            if row is None or row.state not in (2, 3):
+                raise APIError("Nur gespeicherte Aufnahmen unterstützen eine manuelle Position.")
+            current = await client.resume_position(object_id, fresh=True)
+            if current is None:
+                raise APIError("Gespeicherte Position nicht ermittelbar; nichts überschrieben.")
+            if position is None:
+                return current
+            if (type(position) is not int or not 1 <= position <= 86400 or
+                    (row.duration_seconds is not None and position > row.duration_seconds)):
+                raise APIError("Position liegt außerhalb der Aufnahme.")
+            if self.resume_owners.get((entry, object_id)) is not None:
+                raise APIError("Eine andere Wiedergabesitzung speichert die Position. Bitte zuerst beenden.")
+            if type(expected) is not int or expected != current:
+                raise APIError("Die Position wurde anderweitig verändert. Bitte erneut laden und prüfen.")
+            if position != current:
+                await client.set_resume_position(object_id, position)
             return position
 
     def sync_info(self, session):

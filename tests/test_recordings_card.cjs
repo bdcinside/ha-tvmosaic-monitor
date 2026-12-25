@@ -1249,6 +1249,72 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
     td.close();await flush();assert.equal(timeline.lastRowKey,'row:nav-1');
     console.log('Fixed EPG info navigation across pages, search sorting, nested recording/cancel, timeline extension, empty windows, recovery and last-row highlight verified.');
   }
+  // From a probable recurring EPG programme, pivot to a read-only title search
+  // across all channels, retaining the same information modal and its navigation.
+  {
+    const now=Math.floor(Date.now()/1000),flush=()=>new Promise(resolve=>setImmediate(resolve));
+    const make=(id,title,channel,start,extra={})=>({id,program_id:'p-'+id,channel_id:channel,channel,title,start,end:start+1800,duration_seconds:1800,...extra});
+    const a=make('a','Die Nordreportage: Zwischen Feuerwerk und Notruf','NDR',now+7200);
+    const b=make('b','Die Nordreportage: Hofgeschichten','Radio Bremen',now+3600);
+    const c=make('c','Die Nordreportage – Mit Blaulicht ins neue Jahr','NDR',now+10800);
+    const plain=make('d','Die Nordreportage','NDR',now+14400);
+    const wrong=make('e','Ein Film über Die Nordreportage','ZDF',now+100);
+    const wrong2=make('f','Die Nordreportage Extra','ZDF',now+200);
+    const calls=[];let failure=true,empty=false;
+    const hass={callWS:async req=>{
+      calls.push(req);
+      if(req.action==='search'){
+        if(failure){failure=false;throw Error('offline')}
+        return {rows:empty?[wrong,wrong2]:[c,wrong,a,plain,b,wrong2],limited:false};
+      }
+      if(req.action==='record')return {acknowledged:true};
+      throw Error('unexpected '+req.action);
+    }};
+    const nav=new (registry.get('tvmosaic-mobile-card'))();nav.setConfig({mode:'epg',view_id:'series-pivot'});
+    nav.isConnected=true;nav._hass=hass;nav.query='Reportage';nav.guideChannel='NDR';nav.guideScope='description';
+    nav.guideSearched=true;nav.rows=[a,c];nav.lastLoaded=new Date();nav.sortKey='start';nav.direction=-1;nav.render();
+    assert.equal(nav.guideSeriesCandidate(a),'Die Nordreportage');
+    assert.equal(nav.guideSeriesCandidate(make('g',"Grey's Anatomy - Die jungen Ärzte",'sixx',now+500,{series_capable:true})),"Grey's Anatomy - Die jungen Ärzte");
+    assert.equal(nav.guideSeriesCandidate(make('h','PULS Reportage','BR',now+500,{series_capable:true})),'PULS Reportage');
+    assert.equal(nav.guideSeriesCandidate(make('i','Ein einzelner Film','ZDF',now+500)),null);
+    nav.showInfo(a);
+    const dialog=nav.shadowRoot.find(el=>el.className==='info-dialog');
+    const related=dialog.find(el=>el.attributes['aria-label']==='Alle Folgen suchen: Die Nordreportage');
+    const footer=dialog.find(el=>el.className==='info-navigation'),position=footer.find(el=>el.className==='info-navigation-position');
+    assert.ok(related);
+    related.dispatch('click');await flush();
+    assert.equal(nav.query,'Reportage');assert.equal(nav.guideChannel,'NDR');
+    assert.ok(footer.find(el=>el.textContent?.includes('Bisherige Suche bleibt erhalten.')));
+    empty=true;related.dispatch('click');await flush();assert.equal(nav.guideChannel,'NDR');assert.equal(nav.query,'Reportage');
+    empty=false;related.dispatch('click');await flush();
+    const search=calls.at(-1);assert.equal(search.action,'search');assert.equal(search.scope,'title');assert.equal(search.query,'Die Nordreportage');assert.equal(search.channel_id,undefined);
+    assert.equal(nav.query,'Die Nordreportage');assert.equal(nav.guideChannel,'');assert.equal(nav.guideScope,'title');
+    assert.equal(nav.guideSeriesFilter,'Die Nordreportage');assert.deepEqual(Array.from(nav.displayRows(),r=>r.id),['b','a','c','d']);
+    assert.equal(nav.shadowRoot.find(el=>el.className==='info-dialog'),dialog);assert.equal(dialog.find(el=>el.className==='info-navigation'),footer);
+    assert.equal(dialog.find(el=>el.tag==='h3').textContent,a.title);assert.equal(position.textContent,'2 / 4');
+    assert.equal(dialog.find(el=>el.className==='info-series-search'),undefined);
+    assert.ok(calls.every(req=>req.action==='search'));
+    const next=footer.find(el=>el.attributes['aria-label']==='Nächste Sendung');
+    next.dispatch('click');await flush();assert.equal(dialog.find(el=>el.tag==='h3').textContent,c.title);
+    // Recording from the new list retains the restricted title matching.
+    dialog.find(el=>el.textContent==='● Aufnahme programmieren').dispatch('click');
+    const record=nav.shadowRoot.find(el=>el.className==='record-dialog');
+    record.find(el=>el.tag==='button'&&el.textContent==='Aufnahme planen').dispatch('click');await flush();
+    assert.equal(nav.infoOpen,true);assert.equal(dialog.find(el=>el.tag==='h3').textContent,c.title);
+    assert.deepEqual(Array.from(nav.displayRows(),r=>r.id),['b','a','c','d']);
+    assert.equal(calls.find(req=>req.action==='record').program_id,'p-c');
+    dialog.close();await flush();
+    assert.equal(nav.lastRowKey,'row:c');assert.equal(nav.shadowRoot.find(el=>el.attributes.role==='searchbox').value,'Die Nordreportage');
+    assert.equal(nav.shadowRoot.find(el=>el.attributes['aria-label']==='Senderauswahl').value,'');
+    assert.equal(nav.shadowRoot.find(el=>el.attributes['aria-label']==='Suchbereich').value,'title');
+    const again=new (registry.get('tvmosaic-mobile-card'))();again.setConfig({mode:'epg',view_id:'series-pivot'});again._hass=hass;
+    assert.equal(again.guideSeriesFilter,'Die Nordreportage');await again.load(true);
+    assert.deepEqual(Array.from(again.displayRows(),r=>r.id),['b','a','c','d']);
+    const input=again.shadowRoot.find(el=>el.attributes.role==='searchbox');input.value='Reportage';input.dispatch('input');
+    assert.equal(again.guideSeriesFilter,null);await again.load();
+    assert.equal(again.rows.length,6,'Manual keyword search must not retain the series filter');
+    console.log('EPG probable-series pivot: all-channel title search, strict matching, failure/empty rollback, modal retained, recording and persisted filters verified.');
+  }
   console.log('Tabbed dashboard, lazy loading, persistent independent views, scroll and EPG recording state, non-disruptive refresh and colour scheme verified.');
   console.log('EPG scope, minimum search, clear X, recording margins, instant and series actions, staged rule toggle, HLS skip controls, explicit stop and manual resume, on-demand stream diagnosis, independently copyable server and HA stream URLs, dedicated native VLC handoff, automatic resume, persistent cast controls, Unified Live TV, persisted category visibility, collision-safe playback, live failure isolation, and recording card: version alias, active mode, multi-selection, keyboard isolation, moved confirmation, safe cancellation, stable search, unified rows, collision-safe selection, programme info, category filters, hidden-selection safety refresh persistence, live listing, explicit playback, session release server header, storage warning thresholds top-right info closure and simplified playback defaults verified.');
 })().catch(err=>{console.error(err);process.exitCode=1});

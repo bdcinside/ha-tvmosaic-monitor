@@ -59,7 +59,7 @@ A sortable Home Assistant flex-table-card example is in `examples/recordings-das
 
 After updating the integration and restarting Home Assistant, register this dashboard resource once under **Settings → Dashboards → Resources → Add resource** (advanced mode may be necessary):
 
-- URL: `/tvmosaic_monitor/recordings-card-0.8.13.js`
+- URL: `/tvmosaic_monitor/recordings-card-0.8.14.js`
 - Type: JavaScript module
 
 Add a manual dashboard card using [examples/management-dashboard.yaml](examples/management-dashboard.yaml):
@@ -428,3 +428,11 @@ The EPG information dialog has a fixed-height layout with **Zurück / position /
 Recording from the information dialog opens the existing recording options without discarding the information window. Cancelling returns to the same programme; after successful scheduling, the EPG refreshes in place and the navigator stays open. Receipt of a server acknowledgement is clearly distinguished from observing the timer. Closing the information dialog returns to the last visited programme, with its row highlighted and the relevant search page restored.
 
 Update and restart the integration and replace the dashboard JavaScript resource with `/tvmosaic_monitor/recordings-card-0.8.13.js`. No changes to the card YAML are required.
+
+## Version 0.8.14: find further episodes from EPG information
+
+**Alle Folgen suchen** starts a title-only EPG search across all channels directly from a probable series or recurring programme in the information dialog. The series title is inferred from available EPG metadata and title patterns (for example, *Die Nordreportage: Zwischen Feuerwerk und Notruf* → *Die Nordreportage*). A TV Mosaic series identifier is not available in these EPG rows, so this is a title-based match rather than a guaranteed exhaustive series lookup. The result includes exact titles, episode-title suffixes separated by a colon or spaced dash, and numbered episode suffixes; unrelated substring hits are excluded. Different broadcast times and channels remain separate entries.
+
+The new search replaces the previous channel, query and scope only after a successful non-empty result. The current information window stays open, retaining the selected programme if it is still present, with episodes ordered chronologically and navigable through the fixed previous/next controls. The new filter survives a recording refresh or dashboard reload; manually editing the search/filter restores ordinary keyword matching. Searching is read-only and does not create recording rules.
+
+Update and restart the integration and replace the dashboard JavaScript resource with `/tvmosaic_monitor/recordings-card-0.8.14.js`. No dashboard YAML change is needed.

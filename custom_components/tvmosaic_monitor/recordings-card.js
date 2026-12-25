@@ -1,5 +1,5 @@
 /* TV Mosaic recording manager. Embedded video uses locally bundled HLS. */
-const TVMOSAIC_CARD_VERSION = "0.8.13";
+const TVMOSAIC_CARD_VERSION = "0.8.14";
 let TVMOSAIC_HLS_PROMISE;
 const TVMOSAIC_CARD_TAG = "tvmosaic-recordings-card-v8";
 const TVMOSAIC_MOBILE_TAG = "tvmosaic-mobile-card";
@@ -38,7 +38,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
       });
     }
     this.rows = []; this.selected = new Set(); this.query = '';
-    this.guideScope='all';this.guideSearched=false;this.guideLimited=false;this.guideFallback=false;
+    this.guideScope='all';this.guideSeriesFilter=null;this.guideSearched=false;this.guideLimited=false;this.guideFallback=false;
     this.visibleKinds=new Set(['active','planned']);
     this.progressCache=new Map();
     this.sortKey = 'start'; this.direction = 1; this.page = 0;
@@ -74,7 +74,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
     this.rows = [];this.permissions=null;this.progressCache.clear();this.serverInfo=null;this.lastLoaded=null;
     this.selected.clear();this.mobileSelection=false;this.visibleKinds=this.restoreKinds();this.liveError=null;this.epgAvailable=null;
     this.loaded=false;this.listError=false;this.refreshError=false;this.infoOpen=false;this.message='';this.error=false;this.needsRefresh=false;
-    this.query='';this.guideScope='all';this.guideSearched=false;this.guideLimited=false;this.guideFallback=false;
+    this.query='';this.guideScope='all';this.guideSeriesFilter=null;this.guideSearched=false;this.guideLimited=false;this.guideFallback=false;
     this.guideChannel='';this.guideChannels=null;this.guideChannelsLoading=false;this.guideChannelsError=false;this.guideChannelSelect=null;
     this.guideAnchor=null;this.guideUntil=null;this.guideNext=null;this.guideLoadingMore=false;
     this.sortKey=this.defaultSort();this.direction=config.mode==='archive'?-1:1;this.page=0;
@@ -116,7 +116,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
   }
   persistViewState(){
     if(!this.config||this.composite)return;
-    const value={query:this.query,scope:this.guideScope,channel:this.guideChannel,guideAnchor:this.guideBrowse?this.guideAnchor:null,guideUntil:this.guideBrowse?this.guideUntil:null,searched:this.guideMode&&(this.guideSearched||this.restoreGuideSearch),sort:this.sortKey,direction:this.direction,page:this.page,scroll:this.viewScroll,
+    const value={query:this.query,scope:this.guideScope,channel:this.guideChannel,guideSeriesFilter:this.guideMode?this.guideSeriesFilter:null,guideAnchor:this.guideBrowse?this.guideAnchor:null,guideUntil:this.guideBrowse?this.guideUntil:null,searched:this.guideMode&&(this.guideSearched||this.restoreGuideSearch),sort:this.sortKey,direction:this.direction,page:this.page,scroll:this.viewScroll,
       anchor:this.viewAnchor,lastRowKey:this.lastRowKey,grouped:this.grouped,folderKey:this.folderKey,folderReturn:this.folderReturn,folderViews:[...this.folderViews.entries()].slice(-50)};
     this.writeSession(this.stateKey(),value);
     // Retain the legacy sort preference for older card versions, too.
@@ -146,6 +146,9 @@ class TVMosaicRecordingsCard extends HTMLElement {
     }
     if(this.guideMode){
       this.guideChannel=typeof view.channel==='string'?view.channel.slice(0,512):'';
+      if(!this.guideChannel&&this.guideScope==='title'&&typeof view.guideSeriesFilter==='string'&&
+         this.validGuideTerm(view.guideSeriesFilter)&&this.guideTitleKey(view.guideSeriesFilter)===this.guideTitleKey(this.query))
+        this.guideSeriesFilter=view.guideSeriesFilter;
       if(this.guideBrowse){
         const now=Math.floor(Date.now()/1000);
         if(Number.isInteger(view.guideAnchor)&&view.guideAnchor>=now-28*86400&&view.guideAnchor<now+28*86400)this.guideAnchor=view.guideAnchor;
@@ -401,7 +404,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
     if(this.guideChannelRetry){this.guideChannelRetry.hidden=!this.guideChannelsError;this.guideChannelRetry.disabled=this.busy||this.guideChannelsLoading}
   }
   resetGuideResult(){
-    this.loadEpoch++;this.guideLoadingMore=false;
+    this.loadEpoch++;this.guideLoadingMore=false;this.guideSeriesFilter=null;
     this.rows=[];this.guideSearched=false;this.restoreGuideSearch=false;this.guideLimited=false;this.guideFallback=false;this.listError=false;this.message='';this.error=false;this.refreshError=false;this.beforeRefreshError=null;this.lastLoaded=null;
     this.guideAnchor=null;this.guideUntil=null;this.guideNext=null;this.page=0;this.resetTableTop();
   }
@@ -456,7 +459,33 @@ class TVMosaicRecordingsCard extends HTMLElement {
     }
   }
   guideNow(row){const now=Date.now()/1000;return this.guideBrowse&&row.start<=now&&row.end>now}
-  guideQueryValid(){return this.query.length<=128&&(this.query.normalize('NFKC').match(/[\p{L}\p{N}]/gu)||[]).length>=3}
+  validGuideTerm(value){return typeof value==='string'&&value.length<=128&&(value.normalize('NFKC').match(/[\p{L}\p{N}]/gu)||[]).length>=3}
+  guideQueryValid(){return this.validGuideTerm(this.query)}
+  guideTitleKey(value){return String(value??'').normalize('NFKC').trim().replace(/\s+/gu,' ').toLocaleLowerCase('de-DE')}
+  guideSeriesMatch(row,series){
+    const title=this.guideTitleKey(row.title),base=this.guideTitleKey(series);
+    if(!base)return false;
+    return title===base||title.startsWith(base)&&/^(?:\s*:\s*|\s+[–—-]\s+|\s+\(\d+\)$)/u.test(title.slice(base.length));
+  }
+  guideSeriesCandidate(row){
+    const title=String(row.title??'').trim();
+    if(!title)return null;
+    const evidence=row.series_capable===true||row.series_recorded===true||
+      row.season!=null||row.episode!=null||!!row.episode_title;
+    const sibling=base=>this.rows.some(other=>other.id!==row.id&&this.guideTitleKey(other.title)!==this.guideTitleKey(title)&&this.guideSeriesMatch(other,base));
+    // A provider may combine a recurring title and episode title. A colon is a
+    // plausible hint, not proof; a spaced dash requires another matching title
+    // so names like "Grey's Anatomy - Die jungen Ärzte" remain intact.
+    const colon=title.match(/^(.+?):\s*(.+)$/u),dash=title.match(/^(.+?)\s+[–—-]\s+(.+)$/u);
+    for(const split of [colon,dash]){
+      const base=split?.[1]?.trim();
+      if(this.validGuideTerm(base)&&(sibling(base)||split===colon))return base;
+    }
+    const numbered=title.match(/^(.+?)\s+\(\d+\)$/u),base=numbered?.[1]?.trim();
+    if(this.validGuideTerm(base)&&(evidence||sibling(base)))return base;
+    if(this.validGuideTerm(title)&&(evidence||sibling(title)||this.rows.some(other=>other.id!==row.id&&other.start!==row.start&&this.guideTitleKey(other.title)===this.guideTitleKey(title))))return title;
+    return null;
+  }
   canRecord(row){return this.allowed('record')&&!!(row.channel_id&&row.program_id&&row.start&&row.end>Date.now()/1000&&!row.locked&&!row.scheduled&&!row.series_recorded)}
   get live(){return this.config?.mode==='live'}
   get series(){return this.config?.mode==='series'}
@@ -542,6 +571,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
         }else{
           const result=await this.guide('search',{query:this.query.trim(),scope:this.guideScope,...(this.guideChannel?{channel_id:this.guideChannel}:{})});
           rows=this.guideChannel?result.rows.filter(r=>r.channel_id===this.guideChannel):result.rows;
+          if(this.guideSeriesFilter)rows=rows.filter(r=>this.guideSeriesMatch(r,this.guideSeriesFilter));
           flags={guideLimited:result.limited,guideFallback:result.fallback===true,guideSearched:true,restoreGuideSearch:false,guideNext:null,guideAnchor:null,guideUntil:null};
         }
       }else if(this.series){
@@ -1110,10 +1140,43 @@ class TVMosaicRecordingsCard extends HTMLElement {
           }})});record.className='play-primary';actions.append(record);
         }else transition(label,()=>this.showRecord(row));
       }
+      if(navigate){
+        const seriesTitle=this.guideSeriesCandidate(row);
+        if(seriesTitle&&this.guideTitleKey(seriesTitle)!==this.guideTitleKey(this.guideSeriesFilter)){
+          const related=this.button('Alle Folgen suchen',()=>findSeries(seriesTitle));
+          related.className='info-series-search';related.title='EPG-Titelsuche: '+seriesTitle;
+          related.setAttribute('aria-label','Alle Folgen suchen: '+seriesTitle);actions.append(related);
+        }
+      }
       if(kind==='planned'&&this.isSelectable(row))transition('Aufnahme stornieren',()=>this.perform('cancel',[row.id]),true);
       if(kind==='active'&&row.state===0&&this.allowed('stop'))transition('Aufnahme stoppen',()=>this.perform('stop',[row.id]),true);
       if(!actions.children.length)actions.remove();
       updateNavigation();
+    };
+    const findSeries=async(seriesTitle)=>{
+      if(!navigate||moving||!active()||!this.validGuideTerm(seriesTitle)||!this.allowed('view'))return;
+      moving=true;inform('Suche Folgen von '+seriesTitle+' …');updateNavigation();
+      const key=this.renderKey(current),configEpoch=this.loadEpoch,origin=current;
+      try{
+        // Use the ordinary read-only title search across all channels. Commit
+        // the new filter only after a successful, non-empty validated result.
+        const result=await this.guide('search',{query:seriesTitle,scope:'title'});
+        if(!active()||this.loadEpoch!==configEpoch)return;
+        if(!Array.isArray(result.rows))throw new Error('Ungültige EPG-Trefferliste.');
+        const rows=result.rows.filter(r=>this.guideSeriesMatch(r,seriesTitle));
+        if(!rows.length){inform('Keine passenden Folgen gefunden. Bisherige Suche bleibt erhalten.');return}
+        this.resetGuideResult();
+        this.query=seriesTitle;this.guideScope='title';this.guideChannel='';this.guideSeriesFilter=seriesTitle;
+        this.rows=rows;this.guideSearched=true;this.guideLimited=result.limited===true;this.guideFallback=result.fallback===true;
+        this.sortKey='start';this.direction=1;this.lastLoaded=new Date();
+        const sorted=sequence();
+        current=sorted.find(r=>this.renderKey(r)===key)||
+          sorted.find(r=>r.start>=origin.start)||sorted[0];
+        moved=true;dirty=true;this.markRow(current);renderInfo(current);
+        inform(this.guideLimited?'Serien-Titelsuche begrenzt; weitere Folgen können fehlen.':'');
+      }catch(e){
+        if(active())inform('Folgensuche fehlgeschlagen: '+(e.message||e)+'. Bisherige Suche bleibt erhalten.');
+      }finally{moving=false;if(active())updateNavigation()}
     };
     const move=async(direction)=>{
       if(!navigate||moving||!active())return;
@@ -2096,7 +2159,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
       [data-last-viewed=true],.mobile-row[data-last-viewed=true]{background:var(--secondary-background-color,#eee) !important;background:color-mix(in srgb,var(--tvm-epg) 12%,var(--card-background-color,#fff)) !important}
       tr[data-last-viewed=true] td:first-child{box-shadow:inset 4px 0 var(--tvm-epg)}
       .mobile-row[data-last-viewed=true]{border-inline-start-color:var(--tvm-epg)}
-      .info-actions{display:flex;gap:6px;flex-wrap:wrap;margin:5px 0 8px}.info-actions button{flex:1 1 auto;min-width:0}
+      .info-actions{display:flex;gap:6px;flex-wrap:wrap;margin:5px 0 8px}.info-actions button{flex:1 1 auto;min-width:0}.info-actions button.info-series-search{flex-basis:100%;color:var(--tvm-epg);border-color:var(--tvm-epg);font-weight:600}
       .programme-image{max-width:100%;max-height:180px;object-fit:contain;display:block;margin:10px auto}
       .scroll{overflow:auto;max-height:70vh} table{width:100%;border-collapse:collapse;font-size:.88rem;line-height:1.15}
       th,td{padding:${this.cellspacing}px 10px;text-align:left;border-bottom:1px solid var(--divider-color,#ddd);vertical-align:middle;line-height:1.15}

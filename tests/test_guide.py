@@ -83,6 +83,13 @@ class GuideTest(unittest.IsolatedAsyncioTestCase):
         self.client = Client()
         self.guide = guide.GuideManager(self.client)
 
+    async def test_guide_live_stream_id_is_distinct_from_programme_id(self):
+        row = guide.guide_row(CHANNELS.findall("channel")[0], api.parse_xml(program()))
+        self.assertEqual(row["live_stream_id"], "S1")
+        self.assertEqual(row["channel_id"], "C1")
+        self.assertNotEqual(row["id"], "S1")
+        self.assertEqual(row["program_id"], "P1")
+
     async def test_cancelled_series_episode_status_not_scheduled(self):
         epg = grouped(("C1", [
             program("cancelled", "Serie", NOW+100, flags="<is_repeat_record/>"),

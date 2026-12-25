@@ -10,6 +10,8 @@ class Element {
   replaceChildren(...children){this.children=[];this.append(...children);}
   setAttribute(name,value){this.attributes[name]=value;}
   getAttribute(name){return this.attributes[name]??null;}
+  removeAttribute(name){delete this.attributes[name];}
+  querySelectorAll(selector){const key=selector.match(/^\[([^\]]+)\]$/)?.[1];const out=[];const walk=e=>{if(key&&e.getAttribute(key)!=null)out.push(e);e.children.forEach(walk)};this.children.forEach(walk);return out;}
   addEventListener(type,listener){(this.events[type]??=[]).push(listener);}
   dispatch(type,event={}){for(const listener of this.events[type]||[])listener(event);}
   find(predicate){if(predicate(this))return this;for(const child of this.children){const found=child.find(predicate);if(found)return found;}}
@@ -379,6 +381,9 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   const vlcLink=playerDialog.find(el=>el.textContent==='▶ In VLC öffnen');
   assert.equal(vlcLink.href,'intent://homeassistant.local:8123/api/tvmosaic_monitor/playback/token/key/stream.ts#Intent;scheme=http;action=android.intent.action.VIEW;package=org.videolan.vlc;type=video/mp2t;end');
   assert.equal(playerDialog.find(el=>el.textContent==='VLC-Playlist herunterladen').href,'http://homeassistant.local:8123/api/tvmosaic_monitor/playback/token/key/stream.m3u');
+  assert.equal(playerDialog.find(el=>el.className==='play-advanced').open,false,'VLC must not disclose URLs automatically');
+  assert.ok(playerDialog.find(el=>el.className==='play-advanced').find(el=>el.attributes['aria-label']==='Server-Direktlink'));
+  assert.ok(liveCard.shadowRoot.find(el=>el.tag==='style').textContent.includes('.play-advanced:not([open])>:not(summary){display:none}'));
   const sourceField=playerDialog.find(el=>el.attributes['aria-label']==='Vollständiger Streamlink');
   assert.equal(sourceField.value,'http://homeassistant.local:8123/api/tvmosaic_monitor/playback/token/key/stream.ts');
   assert.equal(sourceField.readOnly,true);
@@ -709,7 +714,7 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
     if(action==='cast_list')return {players:[{entity_id:'media_player.tv',name:'Wohnzimmer',state:'idle',busy:false}],sessions:[{session:'cast-token',entity_id:'media_player.tv',title:'Film',kind:'recording',state:'playing',position:50,duration:3600,can_seek:true,can_pause:true,can_volume:true,volume:.5,sync_enabled:true,saved_position:45}]};
     return {};
   };
-  remote.showPlayback({id:'film',kind:'archive',state:3,title:'Film',channel:'TV',duration_seconds:3600});
+  remote.showPlayback({id:'film',kind:'archive',state:3,title:'Film',channel:'TV',has_playback:true,duration_seconds:3600});
   const remoteDialog=remote.shadowRoot.find(el=>el.className==='player-dialog');remoteDialog.isConnected=true;
   remoteDialog.find(el=>el.textContent==='▣ Auf Fernseher').dispatch('click');
   await new Promise(resolve=>setImmediate(resolve));
@@ -737,7 +742,7 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
     if(action==='cast_list')return {players:[{entity_id:'media_player.one',name:'Wohnzimmer',state:'playing',busy:true},{entity_id:'media_player.two',name:'Schlafzimmer',state:'paused',busy:true}],sessions:[]};
     return {};
   };
-  takeover.showPlayback({id:'film',kind:'archive',state:3,title:'Film',channel:'TV',duration_seconds:3600});
+  takeover.showPlayback({id:'film',kind:'archive',state:3,title:'Film',channel:'TV',has_playback:true,duration_seconds:3600});
   const takeoverDialog=takeover.shadowRoot.find(el=>el.className==='player-dialog');takeoverDialog.isConnected=true;
   takeoverDialog.find(el=>el.textContent==='▣ Auf Fernseher').dispatch('click');
   await new Promise(resolve=>setImmediate(resolve));
@@ -766,7 +771,7 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
     if(action==='cast_start'&&!extra.replace){busyOnRace=true;throw Error('Bitte die Übernahme ausdrücklich bestätigen.')}
     return {};
   };
-  race.showPlayback({id:'film',kind:'archive',state:3,title:'Film',channel:'TV',duration_seconds:3600});
+  race.showPlayback({id:'film',kind:'archive',state:3,title:'Film',channel:'TV',has_playback:true,duration_seconds:3600});
   const raceDialog=race.shadowRoot.find(el=>el.className==='player-dialog');raceDialog.isConnected=true;
   raceDialog.find(el=>el.textContent==='▣ Auf Fernseher').dispatch('click');await new Promise(resolve=>setImmediate(resolve));
   raceDialog.find(el=>el.textContent==='Start').dispatch('click');await new Promise(resolve=>setImmediate(resolve));
@@ -952,7 +957,7 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   assert.equal(mbutton(mepg,'● Record').textContent,'●');openActions(mepg,'Film');mbutton(mepg,'Serie').dispatch('click');assert.deepEqual(seriesRequest,['epg',true]);
   const mcss=mrec.shadowRoot.find(el=>el.tag==='style').textContent;
   assert.ok(mcss.includes('min-height:44px'));assert.ok(mcss.includes('.mobile-list'));
-  assert.ok(mcss.includes('.mobile-list{display:grid;gap:3px'));assert.ok(mcss.includes('.mobile-action-menu[hidden]{display:none}'));
+  assert.ok(mcss.includes('.mobile-list{display:grid;gap:2px'));assert.ok(mcss.includes('.mobile-action-menu[hidden]{display:none}'));
   const dashboardStyle=mobile.shadowRoot.find(el=>el.tag==='style').textContent;assert.ok(dashboardStyle.includes('.tabs{grid-template-columns:repeat(4,minmax(0,1fr));gap:3px'));
   assert.equal(mobile.tabs.get('series').textContent,'Serien');assert.equal(mobile.tabs.get('epg').textContent,'EPG');
   console.log('Mobile dashboard: isolated preferences and tabs, compact list paging, search and sort, large targets, per-row and batch actions, live/EPG recording and series actions verified.');
@@ -1034,6 +1039,113 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
     unblock({rows:[tv('A','stale',clock+200)],window_start:clock+172799,window_end:clock+345599,next_start:clock+345599});
     await pending;assert.equal(mobileGuide.guideChannel,'B');assert.ok(mobileGuide.rows.every(row=>row.channel_id==='B'));
     console.log('EPG timeline: all-sender keyword gate, sender selection, chronological bounded windows, scroll expansion, deduplication, record refresh, restored position, date jump, scoped search, clear-to-browse, stale response protection and mobile parity verified.');
+  }
+  {
+    const Mobile=registry.get('tvmosaic-mobile-card'),now=Math.floor(Date.now()/1000),flush=()=>new Promise(resolve=>setImmediate(resolve));
+    const a=new Mobile();a.setConfig({mode:'archive',view_id:'folders-regression'});
+    a.isConnected=true;a.loaded=true;a.lastLoaded=new Date();a.fetchProgress=async()=>{};
+    const episodes=Array.from({length:25},(_,i)=>({id:'s'+i,title:'TV total',episode_title:'Folge '+i,channel:'ProSieben',state:3,has_playback:true,can_delete:true,start:now-i*100-100,schedule_id:'series-1',schedule_series:true,season:1,episode:i}));
+    const other={...episodes[0],id:'other',title:'Andere Sendung'};
+    const single={...episodes[0],id:'single',schedule_series:false};
+    const unknown={...episodes[0],id:'unknown',schedule_id:null};
+    const inputRows=[...episodes,other,single,unknown];
+    a.rows=inputRows;a.viewRestorePending=false;a.render();
+    assert.equal(a.grouped,true);assert.equal(a.displayRows().length,4);
+    assert.equal(a.displayRows().find(r=>r.title==='TV total'&&r.folderKey).count,25);
+    assert.equal(a.displayRows().find(r=>r.id==='single').schedule_series,false);
+    assert.ok(a.displayRows().some(r=>r.id==='unknown'));
+    assert.equal(a.displayRows().filter(r=>r.folderKey).length,2,'A keyword rule cannot mix unrelated titles');
+    const folder=a.displayRows().find(r=>r.title==='TV total'&&r.folderKey);
+    assert.equal(a.isSelectable(folder),false);
+    const input=a.shadowRoot.find(el=>el.attributes.role==='searchbox');
+    input.value='Folge 17';input.dispatch('input');
+    assert.equal(a.displayRows().length,1);assert.equal(a.displayRows()[0].matches,1);
+    a.shadowRoot.find(el=>el.attributes['aria-label']==='Serie öffnen: TV total').dispatch('click');
+    assert.equal(a.folderKey,folder.folderKey);assert.equal(a.filtered().length,1);
+    const inner=a.shadowRoot.find(el=>el.attributes.role==='searchbox');inner.value='';inner.dispatch('input');
+    assert.equal(a.filtered().length,25);assert.equal(a.filtered()[0].id,'s0');
+    // Keep the clicked row visually separate from destructive selection.
+    a.showInfo(episodes[7]);assert.equal(a.lastRowKey,'row:s7');
+    assert.equal(a.shadowRoot.find(el=>el.attributes['data-row-key']==='row:s7').attributes['data-last-viewed'],'true');
+    assert.equal(a.selected.size,0);
+    const dialog=a.shadowRoot.find(el=>el.className==='info-dialog');
+    dialog.getBoundingClientRect=()=>({left:10,right:400,top:200,bottom:750});
+    // Native dialog padding is not its backdrop.
+    dialog.dispatch('pointerdown',{target:dialog,clientX:20,clientY:220});
+    dialog.dispatch('click',{target:dialog,clientX:20,clientY:220});
+    assert.equal(a.infoOpen,true);
+    dialog.dispatch('pointerdown',{target:dialog,clientX:20,clientY:220});
+    dialog.dispatch('click',{target:dialog,clientX:2,clientY:2});
+    assert.equal(a.infoOpen,true,'Dragging from inside must not dismiss');
+    dialog.dispatch('pointerdown',{target:dialog,clientX:2,clientY:2});
+    dialog.dispatch('click',{target:dialog,clientX:2,clientY:2});
+    assert.equal(a.infoOpen,false);
+    // Info opens existing playback only after closing itself.
+    let played;
+    const originalPlayback=a.showPlayback;a.showPlayback=r=>{assert.equal(a.infoOpen,false);played=r.id};
+    a.showInfo(episodes[7]);a.shadowRoot.find(el=>el.textContent==='▶ Abspielen').dispatch('click');
+    await flush();assert.equal(played,'s7');a.showPlayback=originalPlayback;
+    a.tableScroll.scrollTop=180;a.captureScroll();
+    a.viewAnchor={key:'row:s7',offset:-3};a.persistViewState();
+    a.leaveFolder();assert.equal(a.query,'Folge 17');assert.equal(a.folderKey,null);
+    a.enterFolder(folder);assert.equal(a.lastRowKey,'row:s7');assert.equal(a.query,'');assert.equal(a.viewAnchor.key,'row:s7');
+    assert.equal(a.viewScroll.y,180);
+    // Reload from local storage even when the previous session no longer exists.
+    a.persistViewState();session.clear();
+    const recreated=new Mobile();recreated.setConfig({mode:'archive',view_id:'folders-regression'});
+    recreated.isConnected=true;recreated.fetchProgress=async()=>{};
+    assert.equal(recreated.folderKey,folder.folderKey);assert.equal(recreated.lastRowKey,'row:s7');assert.equal(recreated.viewAnchor.key,'row:s7');
+    let fresh=[...inputRows];
+    recreated.call=async()=>({rows:fresh});
+    await recreated.load(true);
+    assert.equal(recreated.filtered().length,25);assert.equal(recreated.tableScroll.scrollTop,180);
+    // New arrivals can shift an anchored item to another page.
+    recreated.viewAnchor={key:'row:s19',offset:-2};
+    recreated.viewRestorePending=true;
+    fresh=[{...episodes[0],id:'newer',start:now+1},...fresh];
+    await recreated.load(true);
+    assert.equal(recreated.page,1);assert.equal(recreated.viewAnchor.key,'row:s19');
+    assert.ok(recreated.shadowRoot.find(el=>el.attributes['data-row-key']==='row:s19'));
+    fresh=fresh.filter(r=>r.id!=='s7');await recreated.load(true);
+    assert.equal(recreated.lastRowKey,'row:s8');assert.equal(recreated.selected.size,0);
+    fresh=[single,other,unknown];await recreated.load(true);
+    assert.equal(recreated.folderKey,null);
+    assert.equal(recreated.query,'Folge 17');assert.equal(recreated.displayRows().length,0,'Returning to the overview restores its episode search');
+    // Desktop retains its individual default, and folders are non-destructive.
+    const desk=new Card();desk.setConfig({mode:'archive',view_id:'folders-desktop'});desk.rows=inputRows;desk.render();
+    assert.equal(desk.displayRows().length,inputRows.length);desk.toggleGrouping();assert.equal(desk.displayRows().length,4);
+    const desktopFolder=desk.shadowRoot.find(el=>el.className==='series-folder');assert.ok(desktopFolder);assert.equal(desktopFolder.find(el=>el.type==='checkbox'),undefined);
+    // Info context for live EPG rows and future schedule rows.
+    const epg=new Card();epg.setConfig({mode:'epg',view_id:'contextual-epg'});epg.isConnected=true;
+    const current={id:'epg-id',live_stream_id:'stream-id',channel_id:'channel-id',program_id:'program-id',title:'Läuft gerade',start:now-50,end:now+500};
+    const future={...current,id:'future-id',start:now+50,end:now+500};
+    let recorded;
+    epg.showRecord=r=>recorded=r.id;epg.showInfo(future);
+    assert.equal(epg.shadowRoot.find(el=>el.textContent==='▶ Abspielen'),undefined);
+    epg.shadowRoot.find(el=>el.textContent==='● Aufnahme programmieren').dispatch('click');await flush();assert.equal(recorded,'future-id');
+    const playCalls=[];epg.media=async(action,extra={})=>{playCalls.push([action,extra]);return {session:'epg-live',path:'/proxy/epg',external_path:'/proxy/epg.ts',playlist_path:'/proxy/epg.m3u'}};
+    epg.showInfo(current);epg.shadowRoot.find(el=>el.textContent==='▶ Abspielen').dispatch('click');await flush();
+    const player=epg.shadowRoot.find(el=>el.className==='player-dialog');player.isConnected=true;
+    player.find(el=>el.textContent==='▶ VLC').dispatch('click');await flush();
+    assert.deepEqual(Array.from(playCalls.find(c=>c[0]==='open')[1].ids),['stream-id']);
+    assert.equal(playCalls.find(c=>c[0]==='open')[1].kind,'live');
+    assert.equal(player.find(el=>el.className==='play-advanced').open,false);
+    assert.equal(player.events.pointerdown,undefined,'Playback must not dismiss on backdrop');
+    player.close();await flush();
+    let answer=desk.ask('Test',[],'Weiter');
+    const confirm=desk.shadowRoot.find(el=>el.tag==='dialog');confirm.getBoundingClientRect=()=>({left:10,right:400,top:200,bottom:750});
+    confirm.dispatch('pointerdown',{target:confirm,clientX:1,clientY:1});confirm.dispatch('click',{target:confirm,clientX:1,clientY:1});
+    assert.equal(await answer,null);
+    // Verify dynamic viewport calculation and the short-screen escape hatch.
+    const sized=new Mobile();sized.setConfig({mode:'dashboard',view_id:'height-test'});sized.isConnected=true;
+    sized.getBoundingClientRect=()=>({top:82});sized.style.setProperty=(k,v)=>sized.style[k]=v;
+    context.window.visualViewport={height:927,offsetTop:0};sized.fitMobileDashboard();
+    assert.equal(sized.style['--tvm-dashboard-height'],'833px');
+    assert.equal(sized.style['--tvm-list-overflow'],'auto');
+    context.window.visualViewport.height=300;sized.fitMobileDashboard();
+    assert.equal(sized.style['--tvm-dashboard-height'],'auto');assert.equal(sized.style['--tvm-list-overflow'],'visible');
+    delete context.window.visualViewport;
+    console.log('Series folders, explicit series evidence, nested search, local persistence across sessions, per-folder state, anchor paging, nearest selection after deletion, contextual actions, backdrop cancellation, collapsed VLC URLs and viewport calculation verified.');
   }
   console.log('Tabbed dashboard, lazy loading, persistent independent views, scroll and EPG recording state, non-disruptive refresh and colour scheme verified.');
   console.log('EPG scope, minimum search, clear X, recording margins, instant and series actions, staged rule toggle, HLS skip controls, explicit stop and manual resume, on-demand stream diagnosis, independently copyable server and HA stream URLs, dedicated native VLC handoff, automatic resume, persistent cast controls, Unified Live TV, persisted category visibility, collision-safe playback, live failure isolation, and recording card: version alias, active mode, multi-selection, keyboard isolation, moved confirmation, safe cancellation, stable search, unified rows, collision-safe selection, programme info, category filters, hidden-selection safety refresh persistence, live listing, explicit playback, session release server header, storage warning thresholds top-right info closure and simplified playback defaults verified.');

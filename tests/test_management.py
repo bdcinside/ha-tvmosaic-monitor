@@ -73,6 +73,22 @@ class ManagementTest(unittest.TestCase):
         self.assertEqual(extract("Plot without metadata or title", "S10 E17"), (None, None))
         self.assertEqual(extract("Staffel 10, Folge 17\nFallback title\nDramedy, USA 2014"), ("Fallback title", "short_desc"))
 
+    def test_archive_series_metadata_is_explicit_and_public(self):
+        element = item()
+        for key, value in (("schedule_id", "series-rule"), ("schedule_name", "Grey's Anatomy"),
+                           ("schedule_series", "true"), ("parent_id", "recorder-by-date"),
+                           ("url", "http://server/recording.ts"), ("thumbnail", "http://server/thumb")):
+            api.ET.SubElement(element, key).text = value
+        row = api.parse_archived_recording(element)
+        public = api.public_recording(row)
+        self.assertEqual((public["schedule_id"], public["schedule_name"], public["schedule_series"],
+                          public["parent_id"]), ("series-rule", "Grey's Anatomy", True, "recorder-by-date"))
+        self.assertNotIn("playback_url", public)
+        self.assertNotIn("thumbnail_url", public)
+        element.find("schedule_series").text = "false"
+        self.assertIs(api.parse_archived_recording(element).schedule_series, False)
+        self.assertIsNone(api.parse_archived_recording(item()).schedule_series)
+
     def test_archive_permissions(self):
         self.assertTrue(api.parse_archived_recording(item()).can_delete)
         for state in (0, 9):

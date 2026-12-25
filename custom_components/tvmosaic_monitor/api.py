@@ -826,6 +826,10 @@ class ArchivedRecording:
     details: ProgramDetails | None = None
     playback_url: str | None = None
     thumbnail_url: str | None = None
+    schedule_id: str | None = None
+    schedule_name: str | None = None
+    schedule_series: bool | None = None
+    parent_id: str | None = None
 
 
 def parse_archived_recording(item: ET.Element) -> ArchivedRecording:
@@ -852,6 +856,10 @@ def parse_archived_recording(item: ET.Element) -> ArchivedRecording:
         details=program_details(info),
         playback_url=item.findtext("url"),
         thumbnail_url=item.findtext("thumbnail"),
+        schedule_id=(item.findtext("schedule_id") or "").strip() or None,
+        schedule_name=(item.findtext("schedule_name") or "").strip() or None,
+        schedule_series=flag(item, "schedule_series"),
+        parent_id=(item.findtext("parent_id") or "").strip() or None,
     )
 
 

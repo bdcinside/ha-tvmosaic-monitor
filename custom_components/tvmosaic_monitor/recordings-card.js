@@ -1,5 +1,5 @@
 /* TV Mosaic recording manager. Embedded video uses locally bundled HLS. */
-const TVMOSAIC_CARD_VERSION = "0.8.10";
+const TVMOSAIC_CARD_VERSION = "0.8.11";
 let TVMOSAIC_HLS_PROMISE;
 const TVMOSAIC_CARD_TAG = "tvmosaic-recordings-card-v8";
 const TVMOSAIC_MOBILE_TAG = "tvmosaic-mobile-card";
@@ -44,7 +44,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
     this.sortKey = 'start'; this.direction = 1; this.page = 0;
     this.busy = false; this.loaded = false; this.message = ''; this.error = false; this.listError = false;
     this.paneActive=true;this.refreshing=false;this.loadEpoch=0;this.interactionSerial=0;this.lastInteraction=0;
-    this.viewScroll={x:0,y:0};
+    this.viewScroll={x:0,y:0};this.viewAnchor=null;this.lastRowKey=null;this.folderKey=null;this.folderReturn=null;
     this.shadowRoot.addEventListener('pointerdown',event=>{
       const open=this.mobileOpenMenu,path=event.composedPath?.()||[];
       if(open&&!this.infoOpen&&!path.includes(open.trigger)&&!path.includes(open.menu))this.closeMobileMenu();
@@ -65,10 +65,12 @@ class TVMosaicRecordingsCard extends HTMLElement {
     if(['both','all'].includes(config.mode)&&(typeof(config.gap??2)!=='number'||!Number.isFinite(config.gap??2)||(config.gap??2)<0||(config.gap??2)>64))throw new Error('gap muss zwischen 0 und 64 Pixeln liegen');
     // HA may reapply the same configuration after returning from a card/dialog.
     const normalized={...config,cellspacing};
-    if(this.config&&['mode','cellspacing','gap','entry_id','player_entity','view_id','title','dashboard_child','mobile_layout'].every(k=>normalized[k]===this.config[k]))return;
+    const viewLocation=config.view_id||globalThis.window?.location?.pathname||'default';
+    if(this.config&&this.viewLocation===viewLocation&&['mode','cellspacing','gap','entry_id','player_entity','view_id','title','dashboard_child','mobile_layout'].every(k=>normalized[k]===this.config[k]))return;
     if(this.config){this.captureScroll();this.persistViewState()}
-    this.stopPolling();this.releasePlayback();this.loadEpoch++;this.refreshing=false;this.busy=false;
+    this.unwatchMobileViewport();this.stopPolling();this.releasePlayback();this.loadEpoch++;this.refreshing=false;this.busy=false;
     this.cellspacing = cellspacing;this.config = normalized;this.entryId = config.entry_id;
+    this.viewLocation=viewLocation;
     this.rows = [];this.progressCache.clear();this.serverInfo=null;this.lastLoaded=null;
     this.selected.clear();this.mobileSelection=false;this.visibleKinds=this.restoreKinds();this.liveError=null;this.epgAvailable=null;
     this.loaded=false;this.listError=false;this.refreshError=false;this.infoOpen=false;this.message='';this.error=false;this.needsRefresh=false;
@@ -76,7 +78,8 @@ class TVMosaicRecordingsCard extends HTMLElement {
     this.guideChannel='';this.guideChannels=null;this.guideChannelsLoading=false;this.guideChannelsError=false;this.guideChannelSelect=null;
     this.guideAnchor=null;this.guideUntil=null;this.guideNext=null;this.guideLoadingMore=false;
     this.sortKey=this.defaultSort();this.direction=config.mode==='archive'?-1:1;this.page=0;
-    this.tableScroll=null;this.viewScroll={x:0,y:0};this.restoreGuideSearch=false;this.viewRestorePending=true;
+    this.tableScroll=null;this.viewScroll={x:0,y:0};this.viewAnchor=null;this.lastRowKey=null;
+    this.grouped=this.mobile;this.folderKey=null;this.folderReturn=null;this.folderViews=new Map();this.skipScrollCapture=false;this.restoreGuideSearch=false;this.viewRestorePending=true;
     this.subcards=[];
     if(config.mode==='dashboard'){this.buildDashboard();return}
     if (['both','all'].includes(config.mode)) {
@@ -96,34 +99,51 @@ class TVMosaicRecordingsCard extends HTMLElement {
   pageLimit(){return this.mobile?20:50}
   get composite(){return ['dashboard','both','all'].includes(this.config?.mode)}
   defaultSort(){return this.config.mode==='unified'?'kind':this.config.mode==='live'?'channel_number':this.config.mode==='series'?'title':'start'}
-  stateKey(){
-    return 'tvmosaic_monitor:view:v1:'+encodeURIComponent(this.config?.entry_id||'default')+':'+encodeURIComponent(this.config?.view_id||'default')+':'+(this.mobile?'mobile:':'')+(this.config?.dashboard_child?'dashboard:':'single:')+this.config?.mode;
+  stateKey(location=this.viewLocation||'default'){
+    return 'tvmosaic_monitor:view:v1:'+encodeURIComponent(this.config?.entry_id||'default')+':'+encodeURIComponent(location)+':'+(this.mobile?'mobile:':'')+(this.config?.dashboard_child?'dashboard:':'single:')+this.config?.mode;
   }
   readSession(key){
-    try{const value=globalThis.sessionStorage.getItem(key);if(value!==null)return JSON.parse(value)}catch(e){}
+    for(const storage of ['localStorage','sessionStorage']){
+      try{const value=globalThis[storage].getItem(key);if(value!==null)return JSON.parse(value)}catch(e){}
+    }
     return TVMOSAIC_VIEW_CACHE.get(key);
   }
   writeSession(key,value){
     TVMOSAIC_VIEW_CACHE.set(key,value);
-    try{globalThis.sessionStorage.setItem(key,JSON.stringify(value))}catch(e){}
+    for(const storage of ['localStorage','sessionStorage']){
+      try{globalThis[storage].setItem(key,JSON.stringify(value))}catch(e){}
+    }
   }
   persistViewState(){
     if(!this.config||this.composite)return;
-    const value={query:this.query,scope:this.guideScope,channel:this.guideChannel,guideAnchor:this.guideBrowse?this.guideAnchor:null,guideUntil:this.guideBrowse?this.guideUntil:null,searched:this.guideMode&&(this.guideSearched||this.restoreGuideSearch),sort:this.sortKey,direction:this.direction,page:this.page,scroll:this.viewScroll};
+    const value={query:this.query,scope:this.guideScope,channel:this.guideChannel,guideAnchor:this.guideBrowse?this.guideAnchor:null,guideUntil:this.guideBrowse?this.guideUntil:null,searched:this.guideMode&&(this.guideSearched||this.restoreGuideSearch),sort:this.sortKey,direction:this.direction,page:this.page,scroll:this.viewScroll,
+      anchor:this.viewAnchor,lastRowKey:this.lastRowKey,grouped:this.grouped,folderKey:this.folderKey,folderReturn:this.folderReturn,folderViews:[...this.folderViews.entries()].slice(-50)};
     this.writeSession(this.stateKey(),value);
-    // Across browser sessions retain only the non-sensitive sorting preference.
+    // Retain the legacy sort preference for older card versions, too.
     try{globalThis.localStorage.setItem(this.stateKey()+':sorting',JSON.stringify({sort:this.sortKey,direction:this.direction}))}catch(e){}
   }
   restoreViewState(){
-    const view=this.readSession(this.stateKey())||{};
+    const view=this.readSession(this.stateKey())||(!this.config.view_id?this.readSession(this.stateKey('default')):null)||{};
     let sort=view;
-    try{const saved=globalThis.localStorage.getItem(this.stateKey()+':sorting');if(saved&&!view.sort)sort=JSON.parse(saved)||{}}catch(e){}
+    try{const saved=globalThis.localStorage.getItem(this.stateKey()+':sorting')||(!this.config.view_id?globalThis.localStorage.getItem(this.stateKey('default')+':sorting'):null);if(saved&&!view.sort)sort=JSON.parse(saved)||{}}catch(e){}
     if(this.columns().some(c=>c[0]===sort.sort)&&[1,-1].includes(sort.direction)){this.sortKey=sort.sort;this.direction=sort.direction}
     if(typeof view.query==='string')this.query=view.query.slice(0,this.guideMode?128:512);
     if(['all','title','description'].includes(view.scope))this.guideScope=view.scope;
     if(Number.isInteger(view.page)&&view.page>=0)this.page=view.page;
     const x=view.scroll?.x,y=view.scroll?.y;
     if(Number.isFinite(x)&&x>=0&&Number.isFinite(y)&&y>=0)this.viewScroll={x,y};
+    if(typeof view.lastRowKey==='string')this.lastRowKey=view.lastRowKey;
+    if(typeof view.anchor?.key==='string'&&Number.isFinite(view.anchor.offset))this.viewAnchor={key:view.anchor.key,offset:view.anchor.offset};
+    if(typeof view.grouped==='boolean')this.grouped=view.grouped;
+    if(Array.isArray(view.folderViews)){
+      for(const pair of view.folderViews.slice(-50)){
+        if(!Array.isArray(pair)||typeof pair[0]!=='string')continue;
+        const saved=this.validFolderReturn(pair[1]);if(saved)this.folderViews.set(pair[0],saved);
+      }
+    }
+    if(this.grouped&&(this.archive||this.unified&&this.visibleKinds.has('archive'))&&typeof view.folderKey==='string'){
+      this.folderKey=view.folderKey;this.folderReturn=this.validFolderReturn(view.folderReturn);
+    }
     if(this.guideMode){
       this.guideChannel=typeof view.channel==='string'?view.channel.slice(0,512):'';
       if(this.guideBrowse){
@@ -133,22 +153,37 @@ class TVMosaicRecordingsCard extends HTMLElement {
       }
     }
     this.restoreGuideSearch=this.guideMode&&(this.guideBrowse||view.searched===true&&this.guideQueryValid());
-    this.viewRestorePending=!!(view.scroll||view.page);
+    this.viewRestorePending=!!(view.scroll||view.page||view.anchor||view.folderKey);
   }
   captureScroll(){
     const sc=this.tableScroll;
-    if(!this.viewRestorePending&&this.isConnected&&this.paneActive!==false&&sc&&Number.isFinite(sc.scrollLeft)&&Number.isFinite(sc.scrollTop)){
+    if(!this.viewRestorePending&&!this.skipScrollCapture&&this.isConnected&&this.paneActive!==false&&sc&&Number.isFinite(sc.scrollLeft)&&Number.isFinite(sc.scrollTop)){
       this.viewScroll={x:sc.scrollLeft,y:sc.scrollTop};
+      this.captureAnchor(sc);
     }
     return {...this.viewScroll};
+  }
+  captureAnchor(sc){
+    const bounds=sc.getBoundingClientRect?.();
+    if(!bounds||bounds.height<=0)return;
+    const elements=Array.from(sc.querySelectorAll?.('[data-row-key]')||[]);
+    const first=elements.find(el=>el.getBoundingClientRect().bottom>bounds.top+1&&el.getBoundingClientRect().top<bounds.bottom);
+    this.viewAnchor=first?{key:first.getAttribute('data-row-key'),offset:first.getBoundingClientRect().top-bounds.top}:null;
   }
   restoreScroll(pos=this.viewScroll){
     this.viewScroll={...pos};
     const sc=this.tableScroll;
-    if(this.paneActive!==false&&sc){sc.scrollLeft=pos.x;sc.scrollTop=pos.y}
+    if(this.paneActive!==false&&sc){
+      sc.scrollLeft=pos.x;sc.scrollTop=pos.y;
+      const bounds=sc.getBoundingClientRect?.();
+      if(bounds?.height>0&&this.viewAnchor){
+        const anchor=Array.from(sc.querySelectorAll?.('[data-row-key]')||[]).find(el=>el.getAttribute('data-row-key')===this.viewAnchor.key);
+        if(anchor){sc.scrollTop+=anchor.getBoundingClientRect().top-bounds.top-this.viewAnchor.offset;this.viewScroll.y=sc.scrollTop}
+      }
+    }
   }
   resetTableTop(){
-    this.captureScroll();this.viewRestorePending=false;this.viewScroll.y=0;
+    this.captureScroll();this.viewRestorePending=false;this.skipScrollCapture=true;this.viewScroll.y=0;this.viewAnchor=null;
     if(this.tableScroll)this.tableScroll.scrollTop=0;
   }
   noteInteraction(){this.interactionSerial++;this.lastInteraction=Date.now()}
@@ -156,9 +191,22 @@ class TVMosaicRecordingsCard extends HTMLElement {
     if(this.viewRestorePending||this.paneActive===false||this.tableScroll!==scroll)return;
     const position={x:scroll.scrollLeft,y:scroll.scrollTop};
     if(position.x===this.viewScroll.x&&position.y===this.viewScroll.y)return;
-    this.viewScroll=position;this.noteInteraction();
+    this.viewScroll=position;this.captureAnchor(scroll);this.noteInteraction();
     clearTimeout(this.scrollSaveTimer);this.scrollSaveTimer=setTimeout(()=>this.persistViewState(),200);
     if(this.guideBrowse&&scroll.scrollHeight>scroll.clientHeight&&scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop<180)this.loadMoreGuide();
+  }
+  // Native dialog backdrops target the dialog itself. Check both pointer ends
+  // against its actual bounds; padding, a drag or a swipe is not an outside tap.
+  dismissOnBackdrop(dialog,canClose=()=>true){
+    let outside=false;
+    const isOutside=e=>{
+      if(e.target!==dialog)return false;
+      const r=dialog.getBoundingClientRect?.();
+      return !!r&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom);
+    };
+    dialog.addEventListener('pointerdown',e=>{outside=isOutside(e)});
+    dialog.addEventListener('pointercancel',()=>{outside=false});
+    dialog.addEventListener('click',e=>{const dismiss=outside&&isOutside(e);outside=false;if(dismiss&&canClose())dialog.close('cancel')});
   }
   showDialog(dialog,focus){
     const pos=this.captureScroll(),previous=this.shadowRoot.activeElement;
@@ -169,6 +217,41 @@ class TVMosaicRecordingsCard extends HTMLElement {
       this.restoreScroll(pos);this.persistViewState();
     },{once:true});
     dialog.showModal();focus?.focus?.({preventScroll:true});this.restoreScroll(pos);
+  }
+  fitMobileDashboard(){
+    if(!this.mobile||this.config?.mode!=='dashboard'||!this.isConnected)return;
+    const rect=this.getBoundingClientRect?.(),viewport=globalThis.window?.visualViewport;
+    const height=viewport?.height??globalThis.window?.innerHeight;
+    if(!rect||!Number.isFinite(height)||!Number.isFinite(rect.top))return;
+    const top=viewport?.offsetTop??0;
+    const available=Math.floor(height-Math.max(0,rect.top-top)-12);
+    // When the keyboard or a very short landscape viewport leaves little space,
+    // use normal page scrolling instead of trapping an almost invisible list.
+    const capped=available>=400;
+    const value=capped?available+'px':'auto';
+    if(this.mobileHeight!==value){
+      this.mobileHeight=value;this.style.setProperty?.('--tvm-dashboard-height',value);
+      this.style.setProperty?.('--tvm-list-overflow',capped?'auto':'visible');
+      this.style.setProperty?.('--tvm-list-flex',capped?'1 1 auto':'0 0 auto');
+      this.style.setProperty?.('--tvm-list-max-height',capped?'100%':'none');
+    }
+  }
+  watchMobileViewport(){
+    if(!this.mobile||this.config?.mode!=='dashboard')return;
+    if(this.mobileResize){this.fitMobileDashboard();return}
+    this.mobileResize=()=>this.fitMobileDashboard();
+    globalThis.window?.addEventListener?.('resize',this.mobileResize);
+    globalThis.window?.visualViewport?.addEventListener?.('resize',this.mobileResize);
+    if(typeof ResizeObserver==='function'){
+      this.mobileObserver=new ResizeObserver(this.mobileResize);this.mobileObserver.observe(this);
+    }
+    this.fitMobileDashboard();
+  }
+  unwatchMobileViewport(){
+    if(!this.mobileResize)return;
+    globalThis.window?.removeEventListener?.('resize',this.mobileResize);
+    globalThis.window?.visualViewport?.removeEventListener?.('resize',this.mobileResize);
+    this.mobileObserver?.disconnect();this.mobileObserver=null;this.mobileResize=null;this.mobileHeight=null;
   }
   buildDashboard(){
     const root=this.shadowRoot,style=this.element('style');
@@ -183,9 +266,11 @@ class TVMosaicRecordingsCard extends HTMLElement {
       .tab:focus-visible{outline:2px solid currentColor;outline-offset:2px}.pane{min-width:0}.pane[hidden]{display:none}
       @media(max-width:480px){.tabs{grid-template-columns:repeat(2,minmax(0,1fr))}}
       ${this.mobile?`
-        ha-card{padding:6px}
-        h2{font-size:1.05rem;margin:0 0 5px}
-        .tabs{grid-template-columns:repeat(4,minmax(0,1fr));gap:3px;margin-bottom:5px}
+        ha-card{padding:4px;display:flex;flex-direction:column;height:var(--tvm-dashboard-height,auto);min-height:0;box-sizing:border-box;gap:0}
+        .pane:not([hidden]){display:flex;flex:1 1 auto;min-height:0;flex-direction:column}
+        .pane>tvmosaic-mobile-card{flex:1 1 auto;min-height:0}
+        h2{font-size:1.05rem;margin:0 0 3px}
+        .tabs{grid-template-columns:repeat(4,minmax(0,1fr));gap:3px;margin-bottom:3px;flex-shrink:0}
         .tab,.tab[aria-selected="true"]{min-height:44px;font-size:.78rem;line-height:1.1;padding:3px 1px;touch-action:manipulation;overflow-wrap:anywhere}
         .mobile-warning{color:var(--secondary-text-color);font-size:.7rem;margin:4px 0 0;line-height:1.25}
       `:''}
@@ -211,8 +296,8 @@ class TVMosaicRecordingsCard extends HTMLElement {
     }
     if(this.mobile)shell.append(this.element('p','Experimentell · Nutzung auf eigenes Risiko. Wichtige Aufnahmen sichern.','mobile-warning'));
     root.replaceChildren(style,shell);
-    const previous=this.readSession(this.stateKey()+':tab');
-    this.activateTab(this.tabs.has(previous)?previous:'unified');
+    const previous=this.readSession(this.stateKey()+':tab')||(!this.config.view_id?this.readSession(this.stateKey('default')+':tab'):null);
+    this.activateTab(this.tabs.has(previous)?previous:'unified');this.watchMobileViewport();
   }
   activateTab(mode){
     if(!this.tabs?.has(mode)||this.activeTab===mode)return;
@@ -243,9 +328,9 @@ class TVMosaicRecordingsCard extends HTMLElement {
     if(this.composite){for(const card of this.subcards||[])card.hass=hass}
     else this.init();
   }
-  connectedCallback(){if(this.resetSelectionOnConnect){this.resetSelectionOnConnect=false;this.render()}this.restoreScroll();this.init();this.startPolling();if(this.needsRefresh&&!this.busy&&this.paneActive!==false&&this._hass&&(!this.guideMode||this.guideSearched))this.load(true)}
+  connectedCallback(){this.watchMobileViewport();if(this.resetSelectionOnConnect){this.resetSelectionOnConnect=false;this.render()}this.restoreScroll();this.init();this.startPolling();if(this.needsRefresh&&!this.busy&&this.paneActive!==false&&this._hass&&(!this.guideMode||this.guideSearched))this.load(true)}
   disconnectedCallback(){
-    this.captureScroll();this.persistViewState();clearTimeout(this.scrollSaveTimer);this.stopPolling();
+    this.unwatchMobileViewport();this.captureScroll();this.persistViewState();clearTimeout(this.scrollSaveTimer);this.stopPolling();
     if(this.refreshing){this.loadEpoch++;this.refreshing=false;this.needsRefresh=true}
     this.resetSelectionOnConnect=!!(this.selected.size||this.mobileSelection);this.closeMobileMenu();this.selected.clear();this.mobileSelection=false;if(this.castDialog?.open)this.castDialog.close();if(this.playerDialog?.open)this.playerDialog.close();this.releasePlayback();
   }
@@ -379,16 +464,16 @@ class TVMosaicRecordingsCard extends HTMLElement {
     return kind==='epg'?(row.conflict?'Konflikt':row.series_cancelled?'Storniert (Serie)':row.series_recorded?'Serie':row.scheduled?'Geplant':row.start<=Date.now()/1000?'Live':'Vorschau'):kind==='series'?this.seriesStatus(row.active):kind==='live'?'Live-TV':kind==='planned' ? (row.schedule_only?'Geplant (Auftrag)':'Geplant') : kind==='active' ? 'Läuft' :
       ({1:'Fehler',2:'Abgebrochen',3:'Aufgenommen'}[row.state]||'Status unbekannt');
   }
-  filterStorageKey() {
+  filterStorageKey(location=this.viewLocation||'default') {
     // Only category preferences, not titles, recording IDs or destructive selections.
     // The configured entry, rather than a lazily resolved ID, keeps the key stable.
-    return 'tvmosaic_monitor:unified:filters:v1:'+encodeURIComponent(this.config?.entry_id||'default')+(this.mobile?':mobile':'')+(this.config?.dashboard_child?':dashboard:'+encodeURIComponent(this.config?.view_id||'default'):'');
+    return 'tvmosaic_monitor:unified:filters:v1:'+encodeURIComponent(this.config?.entry_id||'default')+(this.mobile?':mobile':'')+(this.config?.dashboard_child?':dashboard:'+encodeURIComponent(location):location==='default'?'':':single:'+encodeURIComponent(location));
   }
   restoreKinds() {
     const defaults=['active','planned'];
     if(!this.unified)return new Set(defaults);
     try{
-      const value=JSON.parse(globalThis.localStorage.getItem(this.filterStorageKey()));
+      const value=JSON.parse(globalThis.localStorage.getItem(this.filterStorageKey())||(!this.config.view_id?globalThis.localStorage.getItem(this.filterStorageKey('default')):null));
       if(Array.isArray(value)&&value.every(kind=>TVMOSAIC_KINDS.includes(kind)))return new Set(value.filter(k=>!this.config?.dashboard_child||k!=='live'));
     }catch(e){} // Storage may be disabled in an embedded frontend.
     return new Set(defaults);
@@ -407,6 +492,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
     }else{
       this.visibleKinds.add(kind);
     }
+    if(kind==='archive'&&!this.visibleKinds.has('archive')&&this.folderKey)this.leaveFolder(false);
     this.persistKinds();
     if(!this.columns().some(c=>c[0]===this.sortKey)){this.sortKey=this.defaultSort();this.direction=1}
     this.page=0;this.resetTableTop();this.noteInteraction();
@@ -493,11 +579,13 @@ class TVMosaicRecordingsCard extends HTMLElement {
     const signature=value=>JSON.stringify(value,(key,v)=>key==='resume_percent'?undefined:v);
     const changed=!this.lastLoaded||signature(rows)!==signature(this.rows)||Object.entries(flags).some(([k,v])=>this[k]!==v)||this.listError||this.refreshError;
     this.captureScroll();
+    const previousRows=this.displayRows();
     this.rows=rows;Object.assign(this,flags);this.applyProgress();this.listError=false;this.needsRefresh=false;
     if(this.refreshError){this.message=this.beforeRefreshError?.message||'';this.error=!!this.beforeRefreshError?.error;this.refreshError=false;this.beforeRefreshError=null}
     const eligible=new Set(this.rows.filter(r=>this.isSelectable(r)).map(r=>this.rowKey(r)));
     this.selected=new Set([...this.selected].filter(id=>eligible.has(id)));
     this.lastLoaded=new Date();
+    this.reconcileNavigation(previousRows);
     if(!background||changed||this.sortKey==='resume_percent'){
       this.render();
     }else{
@@ -586,7 +674,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
     }finally{
       this.progressLoading=false;
       if(!all&&!this.busy&&this.isConnected&&this.paneActive!==false){
-        const limit=this.pageLimit(),current=this.filtered().slice(this.page*limit,(this.page+1)*limit);
+        const limit=this.pageLimit(),current=this.displayRows().slice(this.page*limit,(this.page+1)*limit).filter(r=>!r.folderKey);
         if(current.some(r=>['active','archive'].includes(this.kindOf(r))&&[0,2,3].includes(r.state)&&!this.progressCache.has(r.id)))this.fetchProgress(current);
       }
     }
@@ -667,7 +755,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
   seriesPriority(v){return ({'-1':'Niedrig','0':'Normal','1':'Hoch'}[v]||'–')}
   showSeriesInfo(row){
     if(this.infoOpen||this.busy)return;
-    this.infoOpen=true;
+    this.markRow(row);this.infoOpen=true;
     const dialog=this.element('dialog',undefined,'info-dialog');
     dialog.setAttribute('aria-label','Serienaufnahme: '+row.title);
     const heading=this.element('div',undefined,'info-heading'),close=this.button('×',()=>dialog.close());
@@ -698,7 +786,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
       if(row.upcoming_count>(row.upcoming||[]).length)dialog.append(this.element('p','Die ersten '+(row.upcoming||[]).length+' von '+row.upcoming_count+' Terminen werden angezeigt.','muted'));
     }
     dialog.append(this.button('Schließen',()=>dialog.close()));
-    this.shadowRoot.append(dialog);
+    this.shadowRoot.append(dialog);this.dismissOnBackdrop(dialog);
     dialog.addEventListener('close',()=>{this.infoOpen=false;dialog.remove()},{once:true});
     this.showDialog(dialog,close);
   }
@@ -756,7 +844,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
   }
   filtered() {
     const q=this.query.toLocaleLowerCase('de-DE');
-    return this.rows.filter(r=>!this.unified||this.visibleKinds.has(this.kindOf(r))).filter(r=>this.guideMode||!q || [r.title,r.channel,r.episode_title,r.production_year,r.season,r.episode,r.genre,r.next_title,r.channel_number,this.status(r),this.date(r.start),...(this.series?[this.seriesType(r.rule_type),this.seriesDays(r.day_mask,r.rule_type),r.window_label,this.date(r.next_start),this.seriesGenres(r.genre_mask)]:[])].some(v=>String(v??'').toLocaleLowerCase('de-DE').includes(q)))
+    return this.rows.filter(r=>!this.unified||this.visibleKinds.has(this.kindOf(r))).filter(r=>!this.folderKey||this.seriesFolderKey(r)===this.folderKey).filter(r=>this.guideMode||!q || [r.title,r.schedule_series===true?r.schedule_name:null,r.channel,r.episode_title,r.production_year,r.season,r.episode,r.genre,r.next_title,r.channel_number,this.status(r),this.date(r.start),...(this.series?[this.seriesType(r.rule_type),this.seriesDays(r.day_mask,r.rule_type),r.window_label,this.date(r.next_start),this.seriesGenres(r.genre_mask)]:[])].some(v=>String(v??'').toLocaleLowerCase('de-DE').includes(q)))
       .sort((a,b)=>{
         if(this.guideBrowse)return a.start-b.start||String(a.id).localeCompare(String(b.id));
         if(this.sortKey==='kind'&&this.guideMode)return this.direction*this.status(a).localeCompare(this.status(b),'de')||a.start-b.start;
@@ -773,20 +861,150 @@ class TVMosaicRecordingsCard extends HTMLElement {
         return this.direction*(typeof x==='number' && typeof y==='number' ? x-y : String(x).localeCompare(String(y),'de',{numeric:true,sensitivity:'base'}));
       });
   }
+  get archiveVisible(){return this.archive||this.unified&&this.visibleKinds.has('archive')}
+  seriesFolderKey(row){
+    if(this.kindOf(row)!=='archive'||row.schedule_series!==true||typeof row.schedule_id!=='string'||!row.schedule_id.trim())return null;
+    // A broad keyword rule may record unrelated programmes. Group only the
+    // same programme title within an explicitly confirmed recurring schedule.
+    const title=String(row.title||'').normalize('NFKC').trim().toLocaleLowerCase('de-DE');
+    return title?JSON.stringify([row.schedule_id,title]):null;
+  }
+  seriesFolders(){
+    const folders=new Map();
+    for(const row of this.rows){
+      const key=this.seriesFolderKey(row);if(!key)continue;
+      if(!folders.has(key))folders.set(key,{folderKey:key,title:row.title,members:[]});
+      folders.get(key).members.push(row);
+    }
+    return folders;
+  }
+  renderKey(row){return row.folderKey?'folder:'+row.folderKey:'row:'+this.rowKey(row)}
+  displayRows(){
+    const rows=this.filtered();
+    if(!this.grouped||!this.archiveVisible||this.folderKey)return rows;
+    const groups=this.seriesFolders(),seen=new Map(),output=[];
+    for(const row of rows){
+      const key=this.seriesFolderKey(row);if(!key){output.push(row);continue}
+      const existing=seen.get(key);
+      if(existing){existing.matches++;continue}
+      const group=groups.get(key),channels=[...new Set(group.members.map(r=>r.channel).filter(Boolean))];
+      const folder={folderKey:key,title:group.title,channel:channels.length===1?channels[0]:channels.length>1?'Mehrere Sender':'',count:group.members.length,matches:1};
+      seen.set(key,folder);output.push(folder);
+    }
+    return output;
+  }
+  validFolderReturn(value){
+    if(!value||typeof value!=='object')return null;
+    return {query:typeof value.query==='string'?value.query.slice(0,512):'',page:Number.isInteger(value.page)&&value.page>=0?value.page:0,
+      sort:this.columns().some(c=>c[0]===value.sort)?value.sort:this.defaultSort(),direction:value.direction===-1?-1:1,
+      scroll:{x:Number.isFinite(value.scroll?.x)?Math.max(0,value.scroll.x):0,y:Number.isFinite(value.scroll?.y)?Math.max(0,value.scroll.y):0},
+      anchor:typeof value.anchor?.key==='string'&&Number.isFinite(value.anchor.offset)?{key:value.anchor.key,offset:value.anchor.offset}:null,
+      lastRowKey:typeof value.lastRowKey==='string'?value.lastRowKey:null,rootQuery:typeof value.rootQuery==='string'?value.rootQuery.slice(0,512):''};
+  }
+  enterFolder(folder){
+    if(this.busy||this.infoOpen||!this.grouped||!this.seriesFolders().has(folder.folderKey))return;
+    this.captureScroll();this.folderReturn={query:this.query,page:this.page,sort:this.sortKey,direction:this.direction,scroll:{...this.viewScroll},anchor:this.viewAnchor,lastRowKey:this.renderKey(folder)};
+    const saved=this.folderViews.get(folder.folderKey);
+    this.folderKey=folder.folderKey;this.selected.clear();this.mobileSelection=false;
+    this.sortKey='start';this.direction=-1;this.page=0;this.resetTableTop();
+    this.lastRowKey=saved?.lastRowKey||null;
+    if(saved&&saved.rootQuery===this.query){
+      this.query=saved.query;this.sortKey=saved.sort;this.direction=saved.direction;this.page=saved.page;
+      this.viewScroll={...saved.scroll};this.viewAnchor=saved.anchor;
+    }
+    this.noteInteraction();this.render();
+  }
+  leaveFolder(render=true){
+    if(!this.folderKey)return;
+    const key=this.folderKey,back=this.validFolderReturn(this.folderReturn);
+    this.captureScroll();this.folderViews.delete(key);
+    if(this.seriesFolders().has(key))this.folderViews.set(key,{query:this.query,rootQuery:back?.query||'',page:this.page,sort:this.sortKey,direction:this.direction,scroll:{...this.viewScroll},anchor:this.viewAnchor,lastRowKey:this.lastRowKey});
+    while(this.folderViews.size>50)this.folderViews.delete(this.folderViews.keys().next().value);
+    this.folderKey=null;this.folderReturn=null;this.selected.clear();this.mobileSelection=false;
+    this.resetTableTop();
+    if(back){this.query=back.query;this.sortKey=back.sort;this.direction=back.direction;this.page=back.page;this.viewScroll=back.scroll;this.viewAnchor=back.anchor}
+    else this.page=0;
+    // Keep the former folder visible when it still exists; if it was emptied
+    // the old list offset is restored instead.
+    this.lastRowKey=this.seriesFolders().has(key)?'folder:'+key:null;
+    if(render){this.render();this.persistViewState()}
+  }
+  toggleGrouping(){
+    if(this.busy||this.infoOpen)return;
+    if(this.folderKey)this.leaveFolder(false);
+    this.grouped=!this.grouped;this.selected.clear();this.mobileSelection=false;
+    if(!this.grouped&&this.lastRowKey?.startsWith('folder:'))this.lastRowKey=null;
+    this.page=0;this.resetTableTop();this.render();
+  }
+  markRow(row){
+    const key=this.renderKey(row);this.lastRowKey=key;this.noteInteraction();
+    for(const el of this.shadowRoot.querySelectorAll?.('[data-row-key]')||[]){
+      if(el.getAttribute('data-row-key')===key)el.setAttribute('data-last-viewed','true');
+      else el.removeAttribute('data-last-viewed');
+    }
+    this.persistViewState();
+  }
+  identifyRow(el,row){
+    const key=this.renderKey(row);el.setAttribute('data-row-key',key);
+    if(this.lastRowKey===key)el.setAttribute('data-last-viewed','true');
+  }
+  reconcileNavigation(oldRows){
+    if(this.folderKey&&!this.seriesFolders().has(this.folderKey))this.leaveFolder(false);
+    const visible=this.displayRows(),keys=new Set(visible.map(r=>this.renderKey(r)));
+    const nearest=key=>{
+      const index=oldRows.findIndex(r=>this.renderKey(r)===key);
+      if(index<0)return null;
+      for(let d=0;d<oldRows.length;d++){
+        for(const i of [index+d,index-d]){const r=oldRows[i];if(r&&keys.has(this.renderKey(r)))return this.renderKey(r)}
+      }
+      return visible.length?this.renderKey(visible[Math.min(index,visible.length-1)]):null;
+    };
+    if(this.lastRowKey&&!keys.has(this.lastRowKey)&&!this.rows.some(r=>this.renderKey(r)===this.lastRowKey)&&
+       !(this.lastRowKey.startsWith('folder:')&&this.seriesFolders().has(this.lastRowKey.slice(7)))){
+      const fallback=nearest(this.lastRowKey);this.lastRowKey=fallback;
+    }
+    if(this.viewAnchor&&!keys.has(this.viewAnchor.key)){
+      const key=nearest(this.viewAnchor.key);this.viewAnchor=key?{key,offset:this.viewAnchor.offset}:null;
+    }
+  }
+  folderLabel(folder){return folder.matches===folder.count?folder.count+' Folgen':folder.matches+' von '+folder.count+' Folgen'}
+  folderButton(folder){
+    const button=this.button('',()=>this.enterFolder(folder),this.busy);
+    button.className='series-folder-button';button.setAttribute('aria-label','Serie öffnen: '+folder.title);
+    const text=this.element('div',undefined,'folder-text');
+    text.append(this.element('strong',folder.title),this.element('span',[folder.channel,this.folderLabel(folder)].filter(Boolean).join(' · '),'muted'));
+    button.append(this.element('span','📁','folder-icon'),text,this.element('span','›','folder-arrow'));
+    return button;
+  }
+  archiveNavigation(card,inline=false){
+    if(!this.archiveVisible)return;
+    const tools=inline?card:this.element('div',undefined,'archive-navigation');
+    if(this.folderKey){
+      const folder=this.seriesFolders().get(this.folderKey);
+      tools.append(this.button('‹ Übersicht',()=>this.leaveFolder(),this.busy),this.element('strong',folder?.title||'Serie','folder-current'));
+    }else{
+      const b=this.button(this.grouped?'📁 Gruppiert':'Einzeln',()=>this.toggleGrouping(),this.busy);
+      b.className='group-switch';b.setAttribute('aria-label','Serienordner '+(this.grouped?'deaktivieren':'aktivieren'));b.setAttribute('aria-pressed',String(this.grouped));tools.append(b);
+    }
+    if(!inline)card.append(tools);
+  }
   isSelectable(row) {
+    if(row.folderKey)return false;
     const kind=this.kindOf(row);
     return kind==='archive' ? row.can_delete === true :
       kind==='planned' && !row.schedule_only && row.can_cancel === true && (row.recording_start ?? row.start) > Date.now()/1000;
   }
   showInfo(row) {
     if(this.infoOpen || this.busy) return;
-    this.infoOpen=true;
+    this.markRow(row);this.infoOpen=true;
+    let nextAction=null;
     const dialog=this.element('dialog',undefined,'info-dialog');
     dialog.setAttribute('aria-label','Sendungsinformationen: '+row.title);
     const heading=this.element('div',undefined,'info-heading');
     const topClose=this.button('×',()=>dialog.close());
     topClose.className='info-close';topClose.setAttribute('aria-label','Info schließen');topClose.title='Schließen';
     heading.append(this.element('h3',row.title),topClose);dialog.append(heading);
+    const actions=this.element('div',undefined,'info-actions');dialog.append(actions);
     if(row.episode_title) dialog.append(this.element('div',row.episode_title,'episode-title'));
     const facts=this.element('dl',undefined,'info-facts');
     const duration=row.duration_seconds;
@@ -820,9 +1038,22 @@ class TVMosaicRecordingsCard extends HTMLElement {
     }
     if(row.schedule_only)dialog.append(this.element('p','Aufnahmeauftrag im TV Mosaic gespeichert, aber noch kein konkreter Timer gemeldet. Stornieren ist bis dahin im Originalportal möglich.','notice'));
     dialog.append(facts,this.element('div',details.description||'Keine EPG-Beschreibung verfügbar.','info-description'));
+    const transition=(label,action,danger=false)=>{
+      const b=this.button(label,()=>{nextAction=action;dialog.close()},false,danger);
+      if(!danger)b.className='play-primary';actions.append(b);
+    };
+    const kind=this.kindOf(row);
+    if(this.canPlay(row))transition('▶ Abspielen',()=>this.showPlayback(row));
+    if((kind==='epg'||kind==='live')&&this.canRecord(row))transition('● '+(row.start<=Date.now()/1000?'Aufnehmen':'Aufnahme programmieren'),()=>this.showRecord(row));
+    if(kind==='planned'&&this.isSelectable(row))transition('Aufnahme stornieren',()=>this.perform('cancel',[row.id]),true);
+    if(kind==='active'&&row.state===0)transition('Aufnahme stoppen',()=>this.perform('stop',[row.id]),true);
+    if(!actions.children.length)actions.remove();
     const close=this.button('Schließen',()=>dialog.close());
-    dialog.append(close);this.shadowRoot.append(dialog);
-    dialog.addEventListener('close',()=>{this.infoOpen=false;dialog.remove();if(thumbToken)this.media('close',{session:thumbToken}).catch(()=>{})},{once:true});
+    dialog.append(close);this.shadowRoot.append(dialog);this.dismissOnBackdrop(dialog);
+    dialog.addEventListener('close',()=>{
+      this.infoOpen=false;dialog.remove();if(thumbToken)this.media('close',{session:thumbToken}).catch(()=>{});
+      if(nextAction)Promise.resolve().then(()=>{if(this.isConnected&&!this.infoOpen&&!this.busy)nextAction()});
+    },{once:true});
     this.showDialog(dialog,topClose);
   }
   async releasePlayback(){
@@ -889,9 +1120,15 @@ class TVMosaicRecordingsCard extends HTMLElement {
     }
     return 0;
   }
+  canPlay(row){
+    const kind=this.kindOf(row);
+    return !row.locked&&(kind==='live'||kind==='epg'&&!!row.live_stream_id&&row.start<=Date.now()/1000&&row.end>Date.now()/1000||
+      ['active','archive'].includes(kind)&&!!row.has_playback&&[0,2,3].includes(row.state));
+  }
   showPlayback(row){
-    if(this.infoOpen||this.busy||!['active','archive','live'].includes(this.kindOf(row))||row.locked)return;
-    const isLive=this.kindOf(row)==='live', syncable=!isLive&&[2,3].includes(row.state);
+    if(this.infoOpen||this.busy||!this.canPlay(row))return;
+    this.markRow(row);
+    const isLive=['live','epg'].includes(this.kindOf(row)), streamId=this.guideMode?row.live_stream_id:row.id, syncable=!isLive&&[2,3].includes(row.state);
     this.infoOpen=true;
     const dialog=this.element('dialog',undefined,'player-dialog');this.playerDialog=dialog;
     dialog.setAttribute('aria-label','Wiedergabe: '+row.title);
@@ -1148,7 +1385,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
       updateTransport(r);
     };
     const openMode=async(mode,destination)=>{
-      const result=await this.media('open',{kind:isLive?'live':'recording',mode,ids:[row.id],height:Number(quality.value),sync:syncable&&destination==='browser'});
+      const result=await this.media('open',{kind:isLive?'live':'recording',mode,ids:[streamId],height:Number(quality.value),sync:syncable&&destination==='browser'});
       if(!alive()){await this.media('close',{session:result.session}).catch(()=>{});return}
       const desired=destination==='browser'&&syncable&&resume.checked?(result.resume_position??saved):null;
       const r={result,mode,destination,height:Number(quality.value),openedAt:Date.now(),sync:destination==='browser'&&!!result.sync_enabled,lastSaved:result.resume_position,lastSaveAt:Date.now(),
@@ -1187,9 +1424,8 @@ class TVMosaicRecordingsCard extends HTMLElement {
           const m3u=this.element('a',launch?'VLC-Playlist herunterladen':'▶ VLC-Playlist öffnen','play-primary vlc-launch play-native');
           m3u.href=playlist;m3u.download='TV-Mosaic.m3u';externalBox.append(m3u);
         }
-        externalBox.append(this.element('div',launch?'Wenn die App den VLC-Aufruf blockiert, die Playlist in VLC öffnen.':'Die heruntergeladene M3U-Datei mit VLC öffnen.','muted'));
-        if(!launch&&!playlist)externalBox.append(this.element('div','Streamlink manuell in VLC öffnen.','muted'));
-        advanced.open=true;
+        if(!launch)externalBox.append(this.element('div','Die heruntergeladene M3U-Datei mit VLC öffnen.','muted'));
+        if(!launch&&!playlist)externalBox.append(this.element('div','Weitere Optionen öffnen und Streamlink in VLC verwenden.','muted'));
         state.textContent='Originalstream für VLC bereit · Link zeitlich begrenzt.'+(isLive?' Nach der Wiedergabe Stopp drücken.':' Die letzte Position kann anschließend manuell gespeichert werden.');
       }else if(destination==='player'&&player){
         await this._hass.callService('media_player','play_media',{entity_id:player,media_content_id:result.url,media_content_type:'video'});
@@ -1243,7 +1479,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
       if(run)await dispose(run,false);
       if(!alive())return;
       state.textContent='Wiedergabe konnte nicht gestartet werden: '+(e.message||e);
-      actions.hidden=false;controls.hidden=false;resumeLabel.hidden=!syncable;manualDetails.hidden=!syncable;advanced.open=true;
+      actions.hidden=false;controls.hidden=false;resumeLabel.hidden=!syncable;manualDetails.hidden=!syncable;
     };
     const start=async(mode,destination)=>{
       if(pending||manualBusy||run||!alive())return;
@@ -1273,7 +1509,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
       const replace=!!(selected.busy&&castReplace.checked);
       pending=true;updateCastSelection();state.textContent=replace?'Fernseher wird übernommen …':'TV-Wiedergabe wird gestartet …';
       try{
-        await this.media('cast_start',{kind:isLive?'live':'recording',ids:[row.id],player:selected.entity_id,title:String(row.title||'TV Mosaic').slice(0,256),height:Number(quality.value),resume:resume.checked,replace});
+        await this.media('cast_start',{kind:isLive?'live':'recording',ids:[streamId],player:selected.entity_id,title:String(row.title||'TV Mosaic').slice(0,256),height:Number(quality.value),resume:resume.checked,replace});
         if(alive()){showRemoteAfter=true;dialog.close()}
       }catch(e){if(alive()){
         state.textContent='Fernseher: '+(e.message||e);
@@ -1381,7 +1617,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
   }
   showRecord(row, preferSeries=false){
     if(this.infoOpen||this.busy||!this.canRecord(row))return;
-    this.infoOpen=true;
+    this.markRow(row);this.infoOpen=true;
     const dialog=this.element('dialog',undefined,'record-dialog');
     const heading=this.element('div',undefined,'info-heading'),topClose=this.button('×',()=>dialog.close());
     topClose.className='info-close';topClose.setAttribute('aria-label','Aufnahmedialog schließen');
@@ -1424,13 +1660,14 @@ class TVMosaicRecordingsCard extends HTMLElement {
       }
     });
     submit.className='play-primary';actions.append(cancel,submit);dialog.append(message,actions);
+    this.dismissOnBackdrop(dialog,()=>!pending);
     dialog.addEventListener('cancel',e=>{if(pending)e.preventDefault()});
     dialog.addEventListener('close',()=>{this.infoOpen=false;dialog.remove()},{once:true});
     this.shadowRoot.append(dialog);this.showDialog(dialog,cancel);
   }
   async changeSeries(row){
     if(this.busy||this.infoOpen||typeof row.active!=='boolean')return;
-    this.busy=true;this.message='';this.error=false;this.refreshError=false;this.beforeRefreshError=null;this.render();
+    this.markRow(row);this.busy=true;this.message='';this.error=false;this.refreshError=false;this.beforeRefreshError=null;this.render();
     let refresh=false;
     const expected_active=row.active,verb=row.active?'Serienregel deaktivieren':'Serienregel aktivieren';
     const note=row.active?'Künftige Aufnahmetermine dieser Regel werden deaktiviert. Gespeicherte Aufnahmen werden nicht gelöscht. Laufende Aufnahmen bitte separat prüfen.':'Die Regel wird wieder aktiviert und kann weitere Aufnahmen planen.';
@@ -1472,7 +1709,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
       }
       actions.append(button);
     }
-    dialog.append(actions); this.shadowRoot.append(dialog);
+    dialog.append(actions); this.shadowRoot.append(dialog);this.dismissOnBackdrop(dialog);
     return new Promise(resolve=>{
       dialog.addEventListener('close',()=>{const result=dialog.returnValue==='ok'?activeSlot:null;dialog.remove();resolve(result)},{once:true});
       this.showDialog(dialog,safeButton);
@@ -1513,6 +1750,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
       action.append(this.rowButton('ⓘ Info',()=>this.showInfo(r),this.busy));
       const kind=this.kindOf(r);
       if(kind==='epg'){
+        if(this.canPlay(r))action.append(this.rowButton('▶ Live',()=>this.showPlayback(r),this.busy));
         action.append(this.rowButton('● Record',()=>this.showRecord(r),this.busy||!this.canRecord(r),true));
         if(r.series_capable)action.append(this.rowButton('Serie',()=>this.showRecord(r,true),this.busy||!this.canRecord(r),true));
         return;
@@ -1520,10 +1758,10 @@ class TVMosaicRecordingsCard extends HTMLElement {
       if(kind==='live')action.append(this.rowButton('▶ Live',()=>this.showPlayback(r),this.busy||r.locked));
       else if(kind!=='planned'&&r.has_playback&&[0,2,3].includes(r.state))action.append(this.rowButton('▶ Play',()=>this.showPlayback(r),this.busy));
       if(kind==='live'){if(r.program_id)action.append(this.rowButton('● Record',()=>this.showRecord(r),this.busy||!this.canRecord(r),true));}
-      else if(kind==='active') action.append(this.rowButton('Stoppen',()=>this.perform('stop',[r.id]),this.busy||r.state!==0,true));
+      else if(kind==='active') action.append(this.rowButton('Stoppen',()=>{this.markRow(r);this.perform('stop',[r.id])},this.busy||r.state!==0,true));
       else if(kind==='planned'&&r.schedule_only){ /* No recording ID: do not send a timer cancellation. */ }
-      else if(kind==='planned') action.append(this.rowButton('Abbrechen',()=>this.perform('cancel',[r.id]),this.busy||!this.isSelectable(r),true));
-      else action.append(this.rowButton('Löschen',()=>this.perform('delete',[r.id]),this.busy||!this.isSelectable(r),true));
+      else if(kind==='planned') action.append(this.rowButton('Abbrechen',()=>{this.markRow(r);this.perform('cancel',[r.id])},this.busy||!this.isSelectable(r),true));
+      else action.append(this.rowButton('Löschen',()=>{this.markRow(r);this.perform('delete',[r.id])},this.busy||!this.isSelectable(r),true));
   }
   mobileSortControl(){
     const group=this.element('div',undefined,'mobile-sort');
@@ -1550,6 +1788,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
   }
   mobileBatch(card,visible,count){
     const tools=this.element('div',undefined,'mobile-batch');tools.append(count);
+    if(!this.folderKey)this.archiveNavigation(tools,true);
     if(this.guideMode||this.series||this.active||this.live){card.append(tools);return}
     const selectMode=this.button(this.mobileSelection?'Auswahl beenden':'Auswählen',()=>{
       this.mobileSelection=!this.mobileSelection;if(!this.mobileSelection)this.selected.clear();this.render();
@@ -1582,13 +1821,17 @@ class TVMosaicRecordingsCard extends HTMLElement {
     const scroll=this.element('div',undefined,'mobile-scroll'), list=this.element('div',undefined,'mobile-list');
     list.setAttribute('role','list');list.setAttribute('aria-label','TV Mosaic Einträge');
     for(const [index,r] of visible.entries()){
+      if(r.folderKey){
+        const item=this.element('div',undefined,'mobile-row mobile-folder');item.setAttribute('role','listitem');this.identifyRow(item,r);
+        item.append(this.folderButton(r));list.append(item);continue;
+      }
       const kind=this.kindOf(r);
       const colour=this.series?(r.active===true?'archive':'inactive'):this.guideMode?(r.conflict?'error':r.series_cancelled?'inactive':r.scheduled||r.series_recorded?'planned':'epg'):kind==='archive'&&r.state===1?'error':kind==='archive'&&r.state===2?'inactive':kind;
       const item=this.element('div',undefined,'mobile-row kind-'+colour+(this.guideNow(r)?' guide-now':''));
-      item.setAttribute('role','listitem');
+      item.setAttribute('role','listitem');this.identifyRow(item,r);
       const top=this.element('div',undefined,'mobile-row-top');
       const channel=typeof r.channel==='string'?r.channel.trim():'';
-      const title=r.title||channel||'Ohne Titel';
+      const title=this.folderKey?(r.episode_title||r.title||channel||'Ohne Titel'):(r.title||channel||'Ohne Titel');
       const spokenTitle=channel&&channel!==title?channel+' – '+title:title;
       const actionSource=this.element('div');
       if(!this.mobileSelection)this.appendRowActions(actionSource,r);
@@ -1606,6 +1849,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
       // the programme title comes immediately below, without an extra episode line.
       if(channel)meta.append(this.element('span',channel,'mobile-channel'));
       if(when)meta.append(this.element('span',when,'mobile-meta-part'));
+      if(this.folderKey&&(r.season!=null||r.episode!=null))meta.append(this.element('span',[r.season!=null?'S'+r.season:'',r.episode!=null?'F'+r.episode:''].filter(Boolean).join(' '),'mobile-meta-part'));
       if(status)meta.append(this.element('span',status,'mobile-meta-part mobile-status'));
       if(channel){
         text.append(meta);
@@ -1703,6 +1947,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
       .play-actions[hidden],.player-dialog label[hidden]{display:none}
       .play-advanced{margin-top:10px;font-size:.88rem;color:var(--secondary-text-color);border-top:1px solid var(--divider-color,#ddd);padding-top:7px}
       .play-advanced summary{cursor:pointer;font-weight:500;line-height:1.5}
+      .play-advanced:not([open])>:not(summary){display:none}
       .player-position{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:5px 0}
       .play-transport{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:8px 0}
       .play-transport[hidden],.play-jumps[hidden],.manual-resume[hidden]{display:none}
@@ -1735,6 +1980,16 @@ class TVMosaicRecordingsCard extends HTMLElement {
       .external-box{display:flex;flex-direction:column;gap:8px;margin:10px 0}
       .vlc-launch{text-decoration:none;display:block;text-align:center;border-radius:6px;box-sizing:border-box}
       .stream-url{box-sizing:border-box;width:100%;min-width:0;font:inherit;user-select:all;touch-action:manipulation}
+      .archive-navigation{display:flex;align-items:center;gap:8px;margin:3px 0;min-width:0}
+      .archive-navigation button{font-size:.84rem;white-space:nowrap}
+      .folder-current{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .series-folder-button{display:flex;align-items:center;gap:10px;width:100%;text-align:start;border:0;background:transparent;padding:5px;min-width:0;color:var(--primary-text-color)}
+      .folder-icon{font-size:1.25rem}.folder-text{display:flex;flex-direction:column;flex:1;min-width:0;overflow-wrap:anywhere;white-space:normal}.folder-arrow{font-size:1.35rem}
+      .series-folder td{padding:2px 6px}.series-folder{color:var(--tvm-archive)}
+      [data-last-viewed=true],.mobile-row[data-last-viewed=true]{background:var(--secondary-background-color,#eee) !important;background:color-mix(in srgb,var(--tvm-epg) 12%,var(--card-background-color,#fff)) !important}
+      tr[data-last-viewed=true] td:first-child{box-shadow:inset 4px 0 var(--tvm-epg)}
+      .mobile-row[data-last-viewed=true]{border-inline-start-color:var(--tvm-epg)}
+      .info-actions{display:flex;gap:6px;flex-wrap:wrap;margin:5px 0 8px}.info-actions button{flex:1 1 auto;min-width:0}
       .programme-image{max-width:100%;max-height:180px;object-fit:contain;display:block;margin:10px auto}
       .scroll{overflow:auto;max-height:70vh} table{width:100%;border-collapse:collapse;font-size:.88rem;line-height:1.15}
       th,td{padding:${this.cellspacing}px 10px;text-align:left;border-bottom:1px solid var(--divider-color,#ddd);vertical-align:middle;line-height:1.15}
@@ -1785,8 +2040,8 @@ class TVMosaicRecordingsCard extends HTMLElement {
         button,select,input:not([type=checkbox]):not([type=range]){min-height:44px;box-sizing:border-box;font-size:16px;touch-action:manipulation;max-width:100%}
         button{white-space:normal;overflow-wrap:anywhere}
         button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--primary-color,#1565c0);outline-offset:2px}
-        ha-card{padding:6px} ${this.config.dashboard_child?'ha-card{padding:0}':''}
-        .toolbar{gap:4px;margin:4px 0}
+        ha-card{padding:4px} ${this.config.dashboard_child?':host{display:flex;flex-direction:column;min-height:0}ha-card{padding:0;display:flex;flex-direction:column;flex:1 1 auto;min-height:0}.results{display:flex;flex-direction:column;flex:1 1 auto;min-height:0}.results>*:not(.mobile-scroll){flex-shrink:0}.toolbar,.server-info,.kind-filters{flex-shrink:0}':''}
+        .toolbar{gap:3px;margin:2px 0}
         .search-control{display:flex;width:100%;gap:4px}
         .search-control input{flex:1;min-width:0;width:0}
         .search-clear{min-width:44px;font-size:1.45rem;border:1px solid var(--mobile-line)}
@@ -1800,9 +2055,10 @@ class TVMosaicRecordingsCard extends HTMLElement {
         .mobile-sort select{flex:1;min-width:0;border:1px solid var(--mobile-line);border-radius:8px;padding:8px;color:var(--primary-text-color);background:var(--mobile-surface)}
         .mobile-sort button{min-width:44px}
         .server-info{margin:0 0 3px;gap:3px 7px}.server-info:empty{display:none}
-        .mobile-scroll{overflow:auto;overflow-x:hidden;max-height:72vh;max-height:72dvh;overscroll-behavior-y:auto}
-        .mobile-list{display:grid;gap:3px;padding:1px}
-        .mobile-row{min-width:0;border:1px solid var(--mobile-line);border-inline-start:3px solid var(--row-color,var(--secondary-text-color));border-radius:6px;padding:4px 5px;background:var(--mobile-surface);overflow-wrap:anywhere}
+        .mobile-scroll{overflow:auto;overflow-x:hidden;max-height:72vh;max-height:72dvh;overscroll-behavior-y:contain}
+        ${this.config.dashboard_child?'.mobile-scroll{flex:var(--tvm-list-flex,0 1 auto);min-height:0;max-height:var(--tvm-list-max-height,72dvh);overflow:var(--tvm-list-overflow,auto);overscroll-behavior-y:contain}':''}
+        .mobile-list{display:grid;gap:2px;padding:0}
+        .mobile-row{min-width:0;border:1px solid var(--mobile-line);border-inline-start:3px solid var(--row-color,var(--secondary-text-color));border-radius:5px;padding:2px 4px;background:var(--mobile-surface);overflow-wrap:anywhere}
         .mobile-row.kind-active{--row-color:var(--tvm-active)}.mobile-row.kind-planned{--row-color:var(--tvm-planned)}.mobile-row.kind-archive{--row-color:var(--tvm-archive)}
         .mobile-row.kind-live{--row-color:var(--tvm-live)}.mobile-row.kind-epg{--row-color:var(--tvm-epg)}.mobile-row.kind-error{--row-color:var(--error-color,#b3261e)}.mobile-row.kind-inactive{--row-color:var(--tvm-inactive)}
         .mobile-row-top{display:flex;align-items:center;gap:4px}.mobile-row-text{min-width:0;flex:1;display:block;text-align:start}
@@ -1820,20 +2076,24 @@ class TVMosaicRecordingsCard extends HTMLElement {
         .mobile-action-menu{display:flex;flex-wrap:wrap;gap:4px;margin-top:3px;padding-top:3px;border-top:1px solid var(--mobile-line)}
         .mobile-action-menu[hidden]{display:none}
         .mobile-action-menu button{flex:1 1 100px;min-width:0;padding:5px 8px;font-size:.85rem;font-weight:600}
-        .mobile-batch{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin:3px 0}.mobile-batch .count{margin-inline-end:auto;font-size:.77rem}.mobile-batch button{font-size:.83rem;flex:0 1 auto;padding:5px 8px}
+        .mobile-folder{--row-color:var(--tvm-archive)}
+        .archive-navigation{margin:1px 0;gap:4px}.archive-navigation button{font-size:.82rem;padding:3px 7px}
+        .mobile-batch{display:flex;flex-wrap:wrap;align-items:center;gap:3px;margin:1px 0}.mobile-batch .count{margin-inline-end:auto;font-size:.77rem}.mobile-batch button{font-size:.83rem;flex:0 1 auto;padding:5px 8px}
         .mobile-check{display:grid;place-items:center;flex:0 0 44px;min-height:44px;cursor:pointer}
         .mobile-check input{width:24px;height:24px;margin:0;cursor:pointer}
         .mobile-progress{margin-top:2px}.mobile-progress:empty{display:none}.mobile-progress .progress-track{flex:1;height:4px;width:auto}.mobile-progress .progress-text{font-variant-numeric:tabular-nums;font-size:.68rem;line-height:1}.mobile-progress .progress-fill{background:var(--row-color)}
         .mobile-pagination{justify-content:space-between}.mobile-pagination button{flex:1 1 auto;font-size:.9rem;padding:6px 10px}
         .mobile-version{font-size:.7rem;color:var(--secondary-text-color);text-align:end}
-        dialog,dialog.info-dialog,dialog.player-dialog{width:min(96vw,540px);max-width:96vw;max-height:88vh;max-height:88dvh;padding:14px;box-sizing:border-box}
+        dialog,dialog.info-dialog,dialog.player-dialog{width:min(97vw,540px);max-width:97vw;max-height:90vh;max-height:90dvh;padding:10px;box-sizing:border-box}
         button.info-close{min-width:44px;min-height:44px;font-size:1.65rem;flex-shrink:0}
         .confirm-actions button{font-size:.88rem;min-height:52px;padding:8px 4px}
         .record-dialog label{flex-wrap:wrap}.record-dialog input[type=number]{min-height:44px}
         .play-advanced summary{min-height:44px;display:flex;align-items:center}
         dialog input[type=checkbox]{width:24px;height:24px;flex-shrink:0}
         .play-actions a{min-height:44px;display:flex;align-items:center;justify-content:center;overflow-wrap:anywhere}
-        .info-facts{grid-template-columns:minmax(0,1fr) minmax(0,1.3fr)}
+        .info-facts{grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:3px 8px;margin:7px 0;font-size:.86rem}
+        .info-description{margin:8px 0;line-height:1.35;font-size:.91rem}.info-heading{gap:5px;padding:1px 0 4px}.episode-title{margin-bottom:5px}
+        .programme-image{max-height:135px;margin:5px auto}.message{padding:5px;font-size:.82rem}.notice{margin:4px 0;padding:4px 6px;font-size:.76rem}
       `:''}
     `;root.append(style);
     const card=this.element('ha-card'); root.append(card);
@@ -1856,7 +2116,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
       card.append(filters);
     }
     const toolbar=this.element('div',undefined,'toolbar'+(this.mobile&&this.guideMode?' guide-toolbar':''));
-    const results=this.element('div');
+    const results=this.element('div',undefined,'results');
     if(this.guideMode){
       const section=this.element('div',undefined,'guide-channel-control');
       const select=this.element('select',undefined,'guide-channel');select.setAttribute('aria-label','Senderauswahl');this.guideChannelSelect=select;
@@ -1941,21 +2201,24 @@ class TVMosaicRecordingsCard extends HTMLElement {
     this.captureScroll();this.tableScroll=null;this.lastLoadedLabel=null;this.guideMoreButton=null;this.closeMobileMenu();card.replaceChildren();
     this.persistViewState();
     if(this.message) card.append(this.element('div',this.message,'message'+(this.error?' error':'')));
-    if(this.listError && !this.busy){card.append(this.element('span','Karte v'+TVMOSAIC_CARD_VERSION,'muted'));return;}
+    if(this.listError && !this.busy){this.skipScrollCapture=false;card.append(this.element('span','Karte v'+TVMOSAIC_CARD_VERSION,'muted'));return;}
     if(this.guideMode&&!this.guideSearched&&!this.busy){
-      card.append(this.element('div',this.guideBrowse?'Senderprogramm wird beim Auswählen geladen.':this.guideChannel?'Mindestens drei Buchstaben oder Ziffern eingeben oder den Suchbegriff löschen.':'Alle Sender: mindestens drei Buchstaben oder Ziffern eingeben und auf Suchen klicken.','muted'));
+      this.skipScrollCapture=false;card.append(this.element('div',this.guideBrowse?'Senderprogramm wird beim Auswählen geladen.':this.guideChannel?'Mindestens drei Buchstaben oder Ziffern eingeben oder den Suchbegriff löschen.':'Alle Sender: mindestens drei Buchstaben oder Ziffern eingeben und auf Suchen klicken.','muted'));
       card.append(this.element('div','Karte v'+TVMOSAIC_CARD_VERSION,'muted'));return;
     }
     if(this.guideMode&&this.guideFallback&&!this.busy)card.append(this.element('div','EPG-Ersatzsuche: laufende Sendungen und bis zu 28 Tage im Voraus durchsucht.','muted'));
     if(this.guideMode&&this.guideLimited&&!this.busy)card.append(this.element('div','Suche begrenzt oder nicht vollständig abgeschlossen. Weitere Treffer können fehlen.','notice'));
     this.applyProgress();
-    const filtered=this.filtered(), limit=this.guideBrowse?Math.max(1,filtered.length):this.pageLimit(), pages=Math.max(1,Math.ceil(filtered.length/limit)), displayPage=this.guideBrowse?0:Math.min(this.page,pages-1);
+    const filtered=this.displayRows(), limit=this.guideBrowse?Math.max(1,filtered.length):this.pageLimit(), pages=Math.max(1,Math.ceil(filtered.length/limit));
+    const anchorIndex=this.viewAnchor?filtered.findIndex(r=>this.renderKey(r)===this.viewAnchor.key):-1;
+    const displayPage=this.guideBrowse?0:anchorIndex>=0?Math.floor(anchorIndex/limit):Math.min(this.page,pages-1);
     if(!this.viewRestorePending||this.lastLoaded)this.page=displayPage;
     const visible=filtered.slice(displayPage*limit,(displayPage+1)*limit);
     if(this.unified&&this.visibleKinds.has('live')&&this.liveError&&!this.busy)card.append(this.element('div',this.liveError,'message error'));
     if((this.live||this.unified&&this.visibleKinds.has('live'))&&this.epgAvailable===false&&!this.busy)card.append(this.element('div','EPG derzeit nicht verfügbar; Sender können dennoch gewählt werden.','muted'));
     if(this.series&&this.timersAvailable===false&&!this.busy)card.append(this.element('div','Aufnahmetermine derzeit nicht verfügbar; Serienregeln werden trotzdem angezeigt.','muted'));
     if(!this.busy&&filtered.some(r=>r.schedule_only))card.append(this.element('div','Geplant (Auftrag): TV Mosaic hat noch keinen Aufnahmetimer gemeldet. Diese Aufträge sind im Originalportal stornierbar.','muted'));
+    if(!this.mobile||this.folderKey)this.archiveNavigation(card);
     this.applyProgress();
     const count=this.element('div',this.busy?'TV Mosaic wird abgefragt …':this.guideBrowse?filtered.length+' Sendungen':this.mobile?filtered.length+(this.guideMode?' Treffer':' Einträge'):this.guideMode?filtered.length+' EPG-Treffer':this.series?filtered.length+' von '+this.rows.length+' Serienregeln · '+this.rows.filter(r=>r.active===true).length+' aktiv':this.live?filtered.length+' von '+this.rows.length+' TV-Sendern':this.active?filtered.length+' laufende Aufnahmen · Aktualisierung alle 120 s':filtered.length+' von '+this.rows.length+(this.unified?' Einträgen':' Aufnahmen')+' · '+this.selected.size+' ausgewählt (max. 100 pro Vorgang)','count');if(!this.mobile)card.append(count);
     let scroll;
@@ -1971,8 +2234,13 @@ class TVMosaicRecordingsCard extends HTMLElement {
     for(const [key,label] of cols){const th=this.element('th');th.setAttribute('aria-sort',this.sortKey===key?(this.direction===1?'ascending':'descending'):'none');if(this.guideBrowse){th.textContent=label;th.setAttribute('aria-sort',key==='start'?'ascending':'none')}else th.append(this.button(label+(this.sortKey===key?(this.direction===1?' ↑':' ↓'):''),()=>this.sortBy(key),this.busy));hr.append(th)}
     hr.append(this.element('th','Aktion'));thead.append(hr);table.append(thead);
     for(const r of visible){
+      if(r.folderKey){
+        const tr=this.element('tr',undefined,'series-folder');this.identifyRow(tr,r);
+        const td=this.element('td');td.colSpan=cols.length+2;
+        td.append(this.folderButton(r));tr.append(td);body.append(tr);continue;
+      }
       const tr=this.element('tr',undefined,this.series?(r.active===true?'series-enabled':r.active===false?'series-disabled':'kind-series'):this.guideMode?(r.conflict?'kind-error':r.series_cancelled?'kind-inactive':r.scheduled||r.series_recorded?'kind-planned':'kind-epg'):this.kindOf(r)==='archive'&&r.state===1?'kind-error':this.kindOf(r)==='archive'&&r.state===2?'kind-inactive':'kind-'+this.kindOf(r));
-      if(this.guideNow(r))tr.className+=' guide-now';
+      if(this.guideNow(r))tr.className+=' guide-now';this.identifyRow(tr,r);
       if(!this.guideMode&&!this.series&&!this.active&&!this.live&&this.kindOf(r)==='live'){tr.append(this.element('td'))}
       else if(!this.guideMode&&!this.series&&!this.active&&!this.live){const td=this.element('td'), cb=this.element('input');cb.type='checkbox';cb.checked=this.selected.has(this.rowKey(r));cb.disabled=this.busy||!this.isSelectable(r);cb.setAttribute('aria-label','Auswählen: '+r.title);cb.addEventListener('change',()=>{cb.checked?this.selected.add(this.rowKey(r)):this.selected.delete(this.rowKey(r));this.render()});td.append(cb);tr.append(td)}
       for(const [key,,format] of cols){
@@ -1988,7 +2256,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
     }
     table.append(body);scroll.append(table);card.append(scroll);
     }
-    this.tableScroll=scroll;scroll.addEventListener('scroll',()=>this.onScroll(scroll),{passive:true});this.restoreScroll();
+    this.tableScroll=scroll;scroll.addEventListener('scroll',()=>this.onScroll(scroll),{passive:true});
     if(!visible.length&&!this.busy)card.append(this.element('p',this.guideBrowse?'Keine EPG-Sendungen in diesem Zeitfenster.':this.guideMode?'Keine passenden EPG-Sendungen gefunden.':this.unified&&!this.visibleKinds.size?(this.config.dashboard_child?'Mindestens eine Aufnahmekategorie einblenden.':'Mindestens eine Aufnahmekategorie oder Live-TV einblenden.'):this.unified?'Keine Einträge in dieser Ansicht.':this.series?'Keine Serienregeln in dieser Ansicht.':this.live?'Keine TV-Sender in dieser Ansicht.':this.active?'Derzeit keine laufenden Aufnahmen.':'Keine Aufnahmen in dieser Ansicht.'));
     const pagination=this.element('div',undefined,this.mobile?'toolbar mobile-pagination':'toolbar');
     if(this.guideBrowse){
@@ -2001,8 +2269,8 @@ class TVMosaicRecordingsCard extends HTMLElement {
     if(this.lastLoaded&&!this.mobile){this.lastLoadedLabel=this.element('span','Stand: '+this.lastLoaded.toLocaleTimeString('de-DE'),'muted');pagination.append(this.lastLoadedLabel)}
     if(!this.mobile)pagination.append(this.element('span','Karte v'+TVMOSAIC_CARD_VERSION,'muted'));card.append(pagination);
     if(this.mobile)card.append(this.element('div','Karte v'+TVMOSAIC_CARD_VERSION,'mobile-version'));
-    this.persistViewState();
-    if(!this.busy&&this.paneActive!==false&&!this.live&&!this.series&&!this.guideMode)this.fetchProgress(visible);
+    this.restoreScroll();this.skipScrollCapture=false;this.persistViewState();
+    if(!this.busy&&this.paneActive!==false&&!this.live&&!this.series&&!this.guideMode)this.fetchProgress(visible.filter(r=>!r.folderKey));
   }
 }
 // A new element name bypasses stale earlier definitions in the same HA tab.

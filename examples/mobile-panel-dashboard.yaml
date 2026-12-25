@@ -1,0 +1,7 @@
+# A complete dashboard configuration (not an individual card).
+views:
+  - title: TV Mosaic Mobil
+    path: "0"  # Keep your existing view path
+    type: panel
+    cards:
+      - type: custom:tvmosaic-mobile-card

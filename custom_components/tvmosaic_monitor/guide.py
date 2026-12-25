@@ -56,6 +56,7 @@ def guide_row(channel, program):
     return {
         "id": f"{len(cid)}:{cid}:{pid}:{start}", "channel_id": cid, "program_id": pid,
         "channel": channel.findtext("channel_name") or cid,
+        "live_stream_id": channel.findtext("channel_dvblink_id") or None,
         "title": title, "start": start, "end": start + duration,
         "duration_seconds": duration, "episode_title": episode_title,
         "episode_title_source": episode_source, "production_year": year,

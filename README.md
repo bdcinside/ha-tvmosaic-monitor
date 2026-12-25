@@ -59,7 +59,7 @@ A sortable Home Assistant flex-table-card example is in `examples/recordings-das
 
 After updating the integration and restarting Home Assistant, register this dashboard resource once under **Settings → Dashboards → Resources → Add resource** (advanced mode may be necessary):
 
-- URL: `/tvmosaic_monitor/recordings-card-0.8.8.js`
+- URL: `/tvmosaic_monitor/recordings-card-0.8.9.js`
 - Type: JavaScript module
 
 Add a manual dashboard card using [examples/management-dashboard.yaml](examples/management-dashboard.yaml):
@@ -376,3 +376,7 @@ The independent integration now ships its own purple EPG/timeline icon in `custo
 - **Streamdiagnose** under **Weitere Optionen** checks the original TV Mosaic archive URL on demand, without opening a player or allocating a tuner. It reports the archive duration, sampled container type, advertised HTTP size and byte-range support. The check makes at most three requests (HEAD and two ranged GETs), reads up to 4 KiB per GET in the application, and times out each request after at most seven seconds. No stream URL, credentials or media payload appear in the copyable report. A successful byte-range response does not itself prove accurate time-based seeking in VLC; the original server and the VLC relay can behave differently.
 
 Update and restart Home Assistant; replace the module resource URL with `/tvmosaic_monitor/recordings-card-0.8.8.js`. Synthetic tests cover jump boundaries, session cleanup, manual position validation and conflicts, bounded stream diagnosis and unchanged external VLC handoff. Actual HLS seek ranges and device behavior still need a real TV Mosaic/HA test.
+
+## Version 0.8.9: copy the TV Mosaic server direct URL
+
+In the playback dialog, select **VLC** and expand **Weitere Optionen**. **HA-Streamlink kopieren** copies the existing Home Assistant relay URL; **Server-Direktlink kopieren** copies the original TV Mosaic URL without opening the browser or starting a download. Each address is also available as a separate read-only selectable field, including on HTTP-only Home Assistant dashboards without Clipboard API support. Paste the direct URL into VLC as a network stream on the local network to compare direct playback with the usual HA relay. This UI-only change does not modify VLC handoff, the native stream, or transcoding. Update and restart Home Assistant; use `/tvmosaic_monitor/recordings-card-0.8.9.js`.

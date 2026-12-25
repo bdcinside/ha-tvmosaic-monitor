@@ -364,17 +364,35 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   assert.equal(playbackCalls.filter(r=>r[0]==='open').length,1);
   assert.equal(playbackCalls.find(r=>r[0]==='open')[1].kind,'live');
   assert.equal(playbackCalls.find(r=>r[0]==='open')[1].mode,'native');
-  assert.ok(playerDialog.find(el=>el.textContent==='Server-Direktlink öffnen'));
+  assert.equal(playerDialog.find(el=>el.textContent==='Server-Direktlink öffnen'),undefined);
   const vlcLink=playerDialog.find(el=>el.textContent==='▶ In VLC öffnen');
   assert.equal(vlcLink.href,'intent://homeassistant.local:8123/api/tvmosaic_monitor/playback/token/key/stream.ts#Intent;scheme=http;action=android.intent.action.VIEW;package=org.videolan.vlc;type=video/mp2t;end');
   assert.equal(playerDialog.find(el=>el.textContent==='VLC-Playlist herunterladen').href,'http://homeassistant.local:8123/api/tvmosaic_monitor/playback/token/key/stream.m3u');
   const sourceField=playerDialog.find(el=>el.attributes['aria-label']==='Vollständiger Streamlink');
   assert.equal(sourceField.value,'http://homeassistant.local:8123/api/tvmosaic_monitor/playback/token/key/stream.ts');
   assert.equal(sourceField.readOnly,true);
-  playerDialog.find(el=>el.textContent==='Link kopieren').dispatch('click');
+  playerDialog.find(el=>el.textContent==='HA-Streamlink kopieren').dispatch('click');
   assert.equal(sourceField.selected,true);
   assert.deepEqual(sourceField.selection,[0,sourceField.value.length]);
   assert.ok(playerDialog.find(el=>el.textContent?.startsWith('Link markiert.')));
+  const directField=playerDialog.find(el=>el.attributes['aria-label']==='Server-Direktlink');
+  const directCopy=playerDialog.find(el=>el.textContent==='Server-Direktlink kopieren');
+  assert.equal(directCopy.tag,'button');
+  assert.equal(directField.value,'http://192.168.2.50:9270/live');
+  assert.equal(directField.readOnly,true);
+  assert.equal(playerDialog.find(el=>el.tag==='a'&&el.href===directField.value),undefined);
+  directCopy.dispatch('click');
+  assert.equal(directField.selected,true);
+  assert.deepEqual(directField.selection,[0,directField.value.length]);
+  assert.ok(playerDialog.find(el=>el.textContent?.startsWith('Server-Direktlink markiert.')));
+  const clipboard=[];
+  context.window.navigator.clipboard={writeText:async value=>clipboard.push(value)};
+  directCopy.dispatch('click');await new Promise(resolve=>setImmediate(resolve));
+  playerDialog.find(el=>el.textContent==='HA-Streamlink kopieren').dispatch('click');await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(clipboard,[directField.value,sourceField.value]);
+  delete context.window.navigator.clipboard;
+  assert.equal(playbackCalls.filter(r=>r[0]==='open').length,1,'Copying either URL must not start another stream');
+
   assert.equal(liveCard.vlcLaunchURL('https://ha.example/stream.ts?a=1&b=2','ios'),'vlc-x-callback://x-callback-url/stream?url=https%3A%2F%2Fha.example%2Fstream.ts%3Fa%3D1%26b%3D2');
   assert.equal(liveCard.vlcLaunchURL('http://ha.example/stream.ts','desktop'),null);
   assert.equal(choices.hidden,true);
@@ -656,6 +674,8 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   // fresh, bounded and requires an explicit user-entered time.
   seekDialog.find(el=>el.textContent==='▶ VLC').dispatch('click');await new Promise(resolve=>setImmediate(resolve));
   assert.ok(seekDialog.find(el=>el.textContent==='▶ In VLC öffnen'));
+  assert.equal(seekDialog.find(el=>el.attributes['aria-label']==='Server-Direktlink').value,'http://192.168.2.50/rec');
+  assert.ok(seekDialog.find(el=>el.textContent==='Server-Direktlink kopieren'));
   assert.equal(seekDialog.find(el=>el.className==='play-jumps').hidden,true);
   const manual=seekDialog.find(el=>el.className==='manual-resume');assert.equal(manual.hidden,false);
   manual.open=true;manual.dispatch('toggle');await new Promise(resolve=>setImmediate(resolve));
@@ -1003,5 +1023,5 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
     console.log('EPG timeline: all-sender keyword gate, sender selection, chronological bounded windows, scroll expansion, deduplication, record refresh, restored position, date jump, scoped search, clear-to-browse, stale response protection and mobile parity verified.');
   }
   console.log('Tabbed dashboard, lazy loading, persistent independent views, scroll and EPG recording state, non-disruptive refresh and colour scheme verified.');
-  console.log('EPG scope, minimum search, clear X, recording margins, instant and series actions, staged rule toggle, HLS skip controls, explicit stop and manual resume, on-demand stream diagnosis, dedicated native VLC handoff, automatic resume, persistent cast controls, Unified Live TV, persisted category visibility, collision-safe playback, live failure isolation, and recording card: version alias, active mode, multi-selection, keyboard isolation, moved confirmation, safe cancellation, stable search, unified rows, collision-safe selection, programme info, category filters, hidden-selection safety refresh persistence, live listing, explicit playback, session release server header, storage warning thresholds top-right info closure and simplified playback defaults verified.');
+  console.log('EPG scope, minimum search, clear X, recording margins, instant and series actions, staged rule toggle, HLS skip controls, explicit stop and manual resume, on-demand stream diagnosis, independently copyable server and HA stream URLs, dedicated native VLC handoff, automatic resume, persistent cast controls, Unified Live TV, persisted category visibility, collision-safe playback, live failure isolation, and recording card: version alias, active mode, multi-selection, keyboard isolation, moved confirmation, safe cancellation, stable search, unified rows, collision-safe selection, programme info, category filters, hidden-selection safety refresh persistence, live listing, explicit playback, session release server header, storage warning thresholds top-right info closure and simplified playback defaults verified.');
 })().catch(err=>{console.error(err);process.exitCode=1});

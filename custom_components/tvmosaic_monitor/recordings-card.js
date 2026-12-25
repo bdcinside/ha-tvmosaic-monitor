@@ -1,5 +1,5 @@
 /* TV Mosaic recording manager. Embedded video uses locally bundled HLS. */
-const TVMOSAIC_CARD_VERSION = "0.8.8";
+const TVMOSAIC_CARD_VERSION = "0.8.9";
 let TVMOSAIC_HLS_PROMISE;
 const TVMOSAIC_CARD_TAG = "tvmosaic-recordings-card-v8";
 const TVMOSAIC_MOBILE_TAG = "tvmosaic-mobile-card";
@@ -867,17 +867,19 @@ class TVMosaicRecordingsCard extends HTMLElement {
     if(/iPhone|iPad|iPod/i.test(nav?.userAgent||'')||(nav?.platform==='MacIntel'&&nav?.maxTouchPoints>1))return 'ios';
     return 'desktop';
   }
-  async copyStreamURL(field,state,report=false){
+  async copyStreamURL(field,state,kind='relay'){
+    const copied=kind==='report'?'Diagnosebericht kopiert.':kind==='direct'?'Server-Direktlink kopiert.':'Streamlink kopiert.';
+    const marked=kind==='report'?'Bericht markiert. Bitte über das Kontextmenü kopieren.':kind==='direct'?'Server-Direktlink markiert. Bitte über das Kontextmenü kopieren.':'Link markiert. Bitte über das Kontextmenü kopieren oder die VLC-Playlist öffnen.';
     // Clipboard API is often missing on plain HTTP and in Android WebViews.
     // Try the deprecated selection-based copy synchronously in that case.
     const manual=()=>{
       field.focus();field.select?.();field.setSelectionRange?.(0,field.value.length);
-      try{if(document.execCommand?.('copy')){state.textContent=report?'Diagnosebericht kopiert.':'Streamlink kopiert.';return}}catch(e){}
-      state.textContent=report?'Bericht markiert. Bitte über das Kontextmenü kopieren.':'Link markiert. Bitte über das Kontextmenü kopieren oder die VLC-Playlist öffnen.';
+      try{if(document.execCommand?.('copy')){state.textContent=copied;return}}catch(e){}
+      state.textContent=marked;
     };
     try{
       if(!window.navigator?.clipboard?.writeText)return manual();
-      await window.navigator.clipboard.writeText(field.value);state.textContent=report?'Diagnosebericht kopiert.':'Streamlink kopiert.';
+      await window.navigator.clipboard.writeText(field.value);state.textContent=copied;
     }catch(e){manual()}
   }
   bufferedAhead(v){
@@ -925,7 +927,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
     const diagStatus=this.element('div',undefined,'muted'),diagReport=this.element('textarea');
     diagReport.className='diagnostic-report';diagReport.readOnly=true;diagReport.rows=12;diagReport.hidden=true;
     diagReport.setAttribute('aria-label','Streamdiagnose-Bericht');
-    const diagCopy=this.button('Bericht kopieren',()=>this.copyStreamURL(diagReport,diagStatus,true));diagCopy.hidden=true;
+    const diagCopy=this.button('Bericht kopieren',()=>this.copyStreamURL(diagReport,diagStatus,'report'));diagCopy.hidden=true;
     const diagnostic=this.button('Streamdiagnose',async()=>{
       if(!alive()||diagBusy||!syncable)return;
       diagBusy=true;diagnostic.disabled=true;diagReport.hidden=true;diagCopy.hidden=true;
@@ -1161,9 +1163,17 @@ class TVMosaicRecordingsCard extends HTMLElement {
       const field=this.element('input');field.type='text';field.readOnly=true;field.value=externalURL;
       field.setAttribute('aria-label','Vollständiger Streamlink');field.className='stream-url';
       field.addEventListener('focus',()=>field.select?.());
-      const copy=this.button('Link kopieren',()=>this.copyStreamURL(field,state));
-      const direct=this.element('a','Server-Direktlink öffnen','direct-link');direct.href=result.url;direct.target='_blank';direct.rel='noopener noreferrer';
-      linkBox.append(field,copy,direct);
+      const copy=this.button('HA-Streamlink kopieren',()=>this.copyStreamURL(field,state));
+      linkBox.append(this.element('div','Stream über Home Assistant','muted'),field,copy);
+      // The upstream URL may trigger a multi-gigabyte browser download.
+      // Offer the exact server URL as selectable text, never navigate to it.
+      if(result.url){
+        const directField=this.element('input');directField.type='text';directField.readOnly=true;directField.value=result.url;
+        directField.className='stream-url';directField.setAttribute('aria-label','Server-Direktlink');
+        directField.addEventListener('focus',()=>directField.select?.());
+        const directCopy=this.button('Server-Direktlink kopieren',()=>this.copyStreamURL(directField,state,'direct'));
+        linkBox.append(this.element('div','Direkt zum TV-Mosaic-Server (LAN)','muted'),directField,directCopy);
+      }
       if(destination==='vlc'||destination==='link'){
         // A real subsequent tap is required for Android/Chrome intent dispatch.
         // Never start an embedded player or a second tuner for VLC.
@@ -1717,7 +1727,6 @@ class TVMosaicRecordingsCard extends HTMLElement {
       .player-dialog label input{padding:0}
       .player-dialog .player-status{font-size:.84rem;margin:10px 0;overflow-wrap:anywhere}
       .media-box video,.media-box ha-hls-player{width:100%;max-height:58vh;display:block}
-      .direct-link{color:var(--primary-color);font-weight:600}
       .external-box:empty{display:none}
       .external-box{display:flex;flex-direction:column;gap:8px;margin:10px 0}
       .vlc-launch{text-decoration:none;display:block;text-align:center;border-radius:6px;box-sizing:border-box}
@@ -1819,7 +1828,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
         .record-dialog label{flex-wrap:wrap}.record-dialog input[type=number]{min-height:44px}
         .play-advanced summary{min-height:44px;display:flex;align-items:center}
         dialog input[type=checkbox]{width:24px;height:24px;flex-shrink:0}
-        .play-actions a,.direct-link{min-height:44px;display:flex;align-items:center;justify-content:center;overflow-wrap:anywhere}
+        .play-actions a{min-height:44px;display:flex;align-items:center;justify-content:center;overflow-wrap:anywhere}
         .info-facts{grid-template-columns:minmax(0,1fr) minmax(0,1.3fr)}
       `:''}
     `;root.append(style);

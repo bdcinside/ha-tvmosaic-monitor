@@ -1175,6 +1175,80 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
     delete context.window.visualViewport;
     console.log('Series folders, explicit series evidence, nested search, local persistence across sessions, per-folder state, anchor paging, nearest selection after deletion, contextual actions, backdrop cancellation, collapsed VLC URLs and viewport calculation verified.');
   }
+  // The EPG info navigator keeps the same modal and footer nodes, follows the
+  // complete sorted result set, supports nested recording and extends the timeline.
+  {
+    const now=Math.floor(Date.now()/1000),flush=()=>new Promise(resolve=>setImmediate(resolve));
+    const make=(i,start=now+600+i*3600)=>({id:'nav-'+i,channel_id:'zdf',program_id:'p-'+i,
+      channel:'ZDF',title:'Reportage '+i,start,end:start+1800,duration_seconds:1800,
+      details:{description:i%2?'Sehr kurze Beschreibung.':'Lange Beschreibung. '.repeat(100)},series_capable:true});
+    const rows=Array.from({length:42},(_,i)=>make(i)),records=[];
+    const card=new (registry.get('tvmosaic-mobile-card'))();card.setConfig({mode:'epg',view_id:'info-nav-search'});
+    card.isConnected=true;card._hass={callWS:async req=>{
+      if(req.action==='record'){records.push(req.program_id);return {acknowledged:true}}
+      if(req.action==='search')return {rows:rows.map(r=>({...r,scheduled:records.includes(r.program_id)})),limited:false};
+      throw Error('unexpected '+req.action);
+    }};
+    card.query='Reportage';card.guideSearched=true;card.rows=rows;card.sortKey='start';card.direction=-1;card.lastLoaded=new Date();card.render();
+    const sorted=card.displayRows();card.showInfo(sorted[19]);
+    const dialog=card.shadowRoot.find(el=>el.className==='info-dialog');
+    const footer=dialog.find(el=>el.className==='info-navigation'),body=dialog.find(el=>el.className==='info-body');
+    const prev=footer.find(el=>el.attributes['aria-label']==='Vorherige Sendung'),next=footer.find(el=>el.attributes['aria-label']==='Nächste Sendung');
+    const pos=footer.find(el=>el.className==='info-navigation-position'),title=()=>dialog.find(el=>el.tag==='h3').textContent;
+    assert.equal(pos.textContent,'20 / 42');
+    body.scrollTop=500;next.dispatch('click');await flush();
+    assert.equal(card.shadowRoot.find(el=>el.className==='info-dialog'),dialog);
+    assert.equal(dialog.find(el=>el.className==='info-navigation'),footer);
+    assert.equal(title(),sorted[20].title);assert.equal(pos.textContent,'21 / 42');assert.equal(body.scrollTop,0);
+    prev.dispatch('click');await flush();assert.equal(title(),sorted[19].title);
+    next.dispatch('click');await flush();
+    // Cancel recording: parent dialog remains unchanged.
+    dialog.find(el=>el.textContent==='● Aufnahme programmieren').dispatch('click');
+    let record=card.shadowRoot.find(el=>el.className==='record-dialog');assert.ok(record);
+    record.find(el=>el.textContent==='Abbrechen').dispatch('click');await flush();assert.equal(card.infoOpen,true);assert.equal(title(),sorted[20].title);
+    // Successful recording refreshes the data but retains the same info and footer.
+    dialog.find(el=>el.textContent==='● Aufnahme programmieren').dispatch('click');
+    record=card.shadowRoot.find(el=>el.className==='record-dialog');
+    record.find(el=>el.textContent==='Aufnahme planen'&&el.tag==='button').dispatch('click');await flush();
+    assert.deepEqual(records,[sorted[20].program_id]);assert.equal(card.infoOpen,true);
+    assert.equal(card.shadowRoot.find(el=>el.className==='info-dialog'),dialog);assert.equal(title(),sorted[20].title);
+    assert.ok(dialog.find(el=>el.textContent==='Aufnahmeanforderung vom Server bestätigt.'));
+    assert.equal(dialog.find(el=>el.textContent==='● Aufnahme programmieren'),undefined);
+    next.dispatch('click');await flush();assert.equal(title(),sorted[21].title);
+    prev.dispatch('click');await flush();assert.equal(title(),sorted[20].title);
+    dialog.close();await flush();
+    assert.equal(card.page,1);assert.equal(card.lastRowKey,'row:'+sorted[20].id);
+    assert.ok(card.shadowRoot.find(el=>el.attributes['data-row-key']==='row:'+sorted[20].id&&el.attributes['data-last-viewed']==='true'));
+    card.showInfo(card.displayRows().at(-1));
+    let end=card.shadowRoot.find(el=>el.className==='info-dialog');
+    assert.equal(end.find(el=>el.attributes['aria-label']==='Nächste Sendung').disabled,true);end.close();await flush();
+    card.showInfo(card.displayRows()[0]);end=card.shadowRoot.find(el=>el.className==='info-dialog');
+    assert.equal(end.find(el=>el.attributes['aria-label']==='Vorherige Sendung').disabled,true);end.close();await flush();
+    assert.ok(card.shadowRoot.find(el=>el.tag==='style').textContent.includes('height:min(80dvh,740px)'));
+    // One timeline window can be empty, followed by overlapping results.
+    const timeline=new Card();timeline.setConfig({mode:'epg',view_id:'info-nav-timeline'});
+    timeline.isConnected=true;timeline.guideChannel='zdf';timeline.guideSearched=true;timeline.rows=[make(0),make(1)];
+    timeline.guideNext=now+172800;timeline.guideUntil=timeline.guideNext;timeline.guideAnchor=now;
+    let attempts=0,fail=true;
+    timeline._hass={callWS:async req=>{
+      assert.equal(req.action,'browse');assert.equal(req.channel_id,'zdf');attempts++;
+      if(fail){fail=false;throw Error('test network error')}
+      const start=req.start,end=start+172800;
+      return {rows:attempts===2?[]:[make(1),make(3,start+10)],window_start:start,window_end:end,next_start:attempts===2?end:null};
+    }};
+    timeline.render();timeline.showInfo(timeline.rows[1]);
+    const td=timeline.shadowRoot.find(el=>el.className==='info-dialog'),tf=td.find(el=>el.className==='info-navigation');
+    const tn=tf.find(el=>el.attributes['aria-label']==='Nächste Sendung'),tp=tf.find(el=>el.attributes['aria-label']==='Vorherige Sendung');
+    assert.equal(tn.disabled,false);tn.dispatch('click');await flush();
+    assert.equal(attempts,1);assert.equal(tn.disabled,false);assert.equal(td.find(el=>el.tag==='h3').textContent,'Reportage 1');
+    assert.ok(tf.find(el=>el.textContent?.includes('Erneut versuchen.')));
+    tn.dispatch('click');await flush();assert.equal(attempts,3);
+    assert.equal(timeline.shadowRoot.find(el=>el.className==='info-dialog'),td);
+    assert.equal(td.find(el=>el.tag==='h3').textContent,'Reportage 3');assert.equal(timeline.rows.length,3);assert.equal(tn.disabled,true);
+    tp.dispatch('click');await flush();assert.equal(td.find(el=>el.tag==='h3').textContent,'Reportage 1');
+    td.close();await flush();assert.equal(timeline.lastRowKey,'row:nav-1');
+    console.log('Fixed EPG info navigation across pages, search sorting, nested recording/cancel, timeline extension, empty windows, recovery and last-row highlight verified.');
+  }
   console.log('Tabbed dashboard, lazy loading, persistent independent views, scroll and EPG recording state, non-disruptive refresh and colour scheme verified.');
   console.log('EPG scope, minimum search, clear X, recording margins, instant and series actions, staged rule toggle, HLS skip controls, explicit stop and manual resume, on-demand stream diagnosis, independently copyable server and HA stream URLs, dedicated native VLC handoff, automatic resume, persistent cast controls, Unified Live TV, persisted category visibility, collision-safe playback, live failure isolation, and recording card: version alias, active mode, multi-selection, keyboard isolation, moved confirmation, safe cancellation, stable search, unified rows, collision-safe selection, programme info, category filters, hidden-selection safety refresh persistence, live listing, explicit playback, session release server header, storage warning thresholds top-right info closure and simplified playback defaults verified.');
 })().catch(err=>{console.error(err);process.exitCode=1});

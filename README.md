@@ -59,7 +59,7 @@ A sortable Home Assistant flex-table-card example is in `examples/recordings-das
 
 After updating the integration and restarting Home Assistant, register this dashboard resource once under **Settings → Dashboards → Resources → Add resource** (advanced mode may be necessary):
 
-- URL: `/tvmosaic_monitor/recordings-card-0.8.12.js`
+- URL: `/tvmosaic_monitor/recordings-card-0.8.13.js`
 - Type: JavaScript module
 
 Add a manual dashboard card using [examples/management-dashboard.yaml](examples/management-dashboard.yaml):
@@ -419,3 +419,12 @@ In **Settings → Devices & services → TV Mosaic Monitor → Configure**, choo
 The backend enforces rights for every WebSocket action, including all confirmation stages. The UI also hides unauthorized actions. Existing two-stage confirmations, session ownership and HA Cast entity checks remain in force. Non-admin users receive relay URLs, not direct server URLs.
 
 Update the integration, restart Home Assistant, replace the existing global JavaScript resource with `/tvmosaic_monitor/recordings-card-0.8.12.js` and reload the frontend. No dashboard YAML change or resource setup for the individual user is required. Verify **Karte v0.8.12**. Test using a real non-admin HA account; automated tests cover the permission policy and synthetic card behavior, not a live Home Assistant/TV Mosaic installation.
+
+
+## Version 0.8.13: EPG information navigator
+
+The EPG information dialog has a fixed-height layout with **Zurück / position / Weiter** at the bottom, on mobile and desktop. Only its content scrolls; the controls remain in the same position for short and long descriptions. Navigation follows the complete currently sorted search result, not just the visible page, or the chronological selected-channel timeline. At the end of a loaded timeline window, Weiter requests further 48-hour windows (within the existing EPG horizon). The plus beside the count shows that more timeline data is available. The first/last buttons are disabled at the respective boundaries.
+
+Recording from the information dialog opens the existing recording options without discarding the information window. Cancelling returns to the same programme; after successful scheduling, the EPG refreshes in place and the navigator stays open. Receipt of a server acknowledgement is clearly distinguished from observing the timer. Closing the information dialog returns to the last visited programme, with its row highlighted and the relevant search page restored.
+
+Update and restart the integration and replace the dashboard JavaScript resource with `/tvmosaic_monitor/recordings-card-0.8.13.js`. No changes to the card YAML are required.

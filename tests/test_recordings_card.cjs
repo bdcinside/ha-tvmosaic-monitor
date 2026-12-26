@@ -37,11 +37,19 @@ const context={
   localStorage:{getItem:key=>preferences.get(key)??null,setItem:(key,value)=>preferences.set(key,value)},
   HTMLElement:Element,
   customElements:{get:name=>registry.get(name), define:(name,cls)=>registry.set(name,cls)},
-  window:{location:{origin:'http://homeassistant.local:8123'},navigator:{language:'de-DE',userAgent:'Mozilla/5.0 (Linux; Android 17)'}},
+  window:{customCards:[{type:'unrelated-test-card',name:'Unrelated'},{type:'tvmosaic-recordings-card-v8',name:'Old TV Mosaic'}],location:{origin:'http://homeassistant.local:8123'},navigator:{language:'de-DE',userAgent:'Mozilla/5.0 (Linux; Android 17)'}},
   URL, setInterval:(cb,ms)=>{intervals.push({cb,ms});return intervals.length}, clearInterval:()=>{}, setTimeout, clearTimeout,
   document:{createElement:name=>registry.has(name)?new (registry.get(name))():new Element(name)}
 };
+// Home Assistant exports the original array reference before loading dashboard
+// resources. Reassigning window.customCards leaves HA looking at the old array.
+const haCardRegistry=context.window.customCards;
 vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../custom_components/tvmosaic_monitor/recordings-card.js'),'utf8'),context);
+assert.equal(context.window.customCards,haCardRegistry,'Preserve HA registry array identity');
+assert.ok(haCardRegistry.some(c=>c.type==='unrelated-test-card'),'Do not remove other custom cards');
+assert.ok(!haCardRegistry.some(c=>c.type==='tvmosaic-recordings-card-v8'),'Remove only obsolete TV Mosaic picker labels');
+assert.equal(haCardRegistry.filter(c=>c.type.startsWith('tvmosaic-')).length,4,'Four cards visible to the original HA array reference');
+
 const Card=registry.get('tvmosaic-dashboard-card');
 assert.notEqual(Card,OldRecordingCard);
 assert.equal(registry.get('tvmosaic-recordings-card'),OldRecordingCard);
@@ -49,7 +57,7 @@ assert.equal(registry.get('tvmosaic-recordings-card-v2'),OldRecordingCard);
 const currentVersion=JSON.parse(fs.readFileSync(path.join(__dirname,'../custom_components/tvmosaic_monitor/manifest.json'),'utf8')).version;
 assert.ok(fs.readFileSync(path.join(__dirname,'../custom_components/tvmosaic_monitor/management.py'),'utf8').includes('recordings-card-'+currentVersion+'.js'));
 const freshRegistry=new Map();
-const freshContext={...context,window:{...context.window},customElements:{get:name=>freshRegistry.get(name),define:(name,cls)=>freshRegistry.set(name,cls)}};
+const freshContext={...context,window:{...context.window,customCards:[]},customElements:{get:name=>freshRegistry.get(name),define:(name,cls)=>freshRegistry.set(name,cls)}};
 vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../custom_components/tvmosaic_monitor/recordings-card.js'),'utf8'),freshContext);
 assert.ok(freshRegistry.get('tvmosaic-recordings-card-v2').prototype instanceof freshRegistry.get('tvmosaic-dashboard-card'));
 assert.ok(freshRegistry.get('tvmosaic-recordings-card').prototype instanceof freshRegistry.get('tvmosaic-dashboard-card'));

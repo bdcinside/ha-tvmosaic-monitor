@@ -4,7 +4,7 @@
 
 Independent community integration for TV Mosaic Community Edition (CE), designed for private home use. It combines local server monitoring, EPG, recording management and playback in Home Assistant.
 
-**Release candidate: 1.0.0-rc.1.** Experimental software, supplied free of charge as-is, without warranty or support commitments. Use at your own risk; to the extent permitted by law, the author and copyright holder accept no liability for damage or data loss. Mandatory statutory liability is unaffected. Back up valuable recordings and test cancellation, stop and deletion only with expendable recordings first. See the [MIT licence](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md). The intended private use is a recommendation, not an additional restriction of the MIT licence.
+**Release candidate: 1.0.0-rc.2.** Experimental software, supplied free of charge as-is, without warranty or support commitments. Use at your own risk; to the extent permitted by law, the author and copyright holder accept no liability for damage or data loss. Mandatory statutory liability is unaffected. Back up valuable recordings and test cancellation, stop and deletion only with expendable recordings first. See the [MIT licence](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md). The intended private use is a recommendation, not an additional restriction of the MIT licence.
 
 Not affiliated with or endorsed by DVBLogic, TV Mosaic or Home Assistant. The integration does not include TV content, broadcaster logos or subscriptions.
 
@@ -23,7 +23,7 @@ Requirements: Home Assistant 2026.11 or newer (Marketplace), a reachable TV Mosa
 
 1. Back up Home Assistant and important recordings.
 2. Open **Settings → Marketplace → Add from link**. Use repository `https://github.com/bdcinside/ha-tvmosaic-monitor`, category **Integration**.
-3. Choose the 1.0.0-rc.1 pre-release in the version picker (enable pre-releases if necessary), install and restart Home Assistant.
+3. Choose the 1.0.0-rc.2 pre-release in the version picker (enable pre-releases if necessary), install and restart Home Assistant.
 4. Open **Settings → Devices & services → Add integration → TV Mosaic Monitor**; enter the server address, port (default 9270) and optional credentials.
 5. Reload the browser/app frontend. Edit a dashboard, add a card and search for **TV Mosaic**. Select one of the four cards and configure its view in the visual editor.
 

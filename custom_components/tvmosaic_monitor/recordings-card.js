@@ -1,5 +1,5 @@
 /* TV Mosaic recording manager. Embedded video uses locally bundled HLS. */
-const TVMOSAIC_CARD_VERSION = "1.0.0-rc.1";
+const TVMOSAIC_CARD_VERSION = "1.0.0-rc.2";
 let TVMOSAIC_HLS_PROMISE;
 const TVMOSAIC_CARD_TAG = "tvmosaic-dashboard-card";
 const TVMOSAIC_MOBILE_TAG = "tvmosaic-mobile-card";
@@ -3292,7 +3292,14 @@ if(!customElements.get('tvmosaic-tuners-card'))customElements.define('tvmosaic-t
 if(!customElements.get('tvmosaic-storage-card'))customElements.define('tvmosaic-storage-card',class extends TVMosaicMonitorCard{get kind(){return 'storage'}});
 
 // The HA picker lists one entry per stable card type, never version aliases.
-window.customCards=(window.customCards||[]).filter(card=>!/^tvmosaic-recordings-card(?:-v[0-9]+)?$/.test(card.type));
+// HA exports and retains the original registry array. Never replace an
+// already-existing array (for example via filter()); mutate only our entries.
+const tvmCardRegistry=window.customCards||(window.customCards=[]);
+for(let index=tvmCardRegistry.length-1;index>=0;index--){
+  if(/^tvmosaic-recordings-card(?:-v[0-9]+)?$/.test(tvmCardRegistry[index]?.type||'')){
+    tvmCardRegistry.splice(index,1);
+  }
+}
 const tvmCards=[
   [TVMOSAIC_CARD_TAG,'TV Mosaic Aufnahmen','TV Mosaic Recordings','Aufnahmen, Live-TV, Serienregeln und EPG-Suche in einer Karte','Recordings, live TV, series rules and EPG search in one card'],
   [TVMOSAIC_MOBILE_TAG,'TV Mosaic Mobil','TV Mosaic Mobile','Fingerfreundliche Aufnahmen, Live-TV, Serienregeln und EPG-Suche','Touch-friendly recordings, live TV, series rules and EPG search'],
@@ -3301,5 +3308,5 @@ const tvmCards=[
 ];
 for(const [type,de,en,deDesc,enDesc] of tvmCards){
   const entry={type,name:tvmLabel(null,de,en),description:tvmLabel(null,deDesc,enDesc),preview:false,documentationURL:'https://github.com/bdcinside/ha-tvmosaic-monitor'};
-  const index=window.customCards.findIndex(c=>c.type===type);if(index<0)window.customCards.push(entry);else window.customCards[index]=entry;
+  const index=tvmCardRegistry.findIndex(c=>c?.type===type);if(index<0)tvmCardRegistry.push(entry);else tvmCardRegistry[index]=entry;
 }

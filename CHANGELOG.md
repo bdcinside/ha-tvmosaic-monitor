@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.0-rc.2 – card picker hotfix
+
+- Preserve the original Home Assistant custom card registry array reference; migrate our legacy entries in place. All four cards can be discovered after a frontend reload.
+- Regression test simulates the card registry reference captured by Home Assistant before resource loading.
+- Automatic resource migration advances from RC 1 to RC 2; recording and backend functionality unchanged.
+
 ## 1.0.0-rc.1 – first public release candidate
 
 - One automatically managed Lovelace resource in UI/storage mode; migration of older local URLs, no duplicate registrations.

@@ -141,6 +141,21 @@ class GuideTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(api.APIError):
             await self.guide.search("Reise", "all", "R")
 
+    async def test_horizontal_timeline_keeps_empty_channels_and_metadata(self):
+        self.client.epg = grouped(("C1", [program(flags="<cat_documentary/><cat_movie>false</cat_movie>")]),
+                                  ("R", [program()]))
+        names, rows, start, end, cursor = await self.guide.timeline()
+        self.assertEqual({name["id"] for name in names}, {"C1", "C2"})
+        self.assertEqual(end-start, 6*3600)
+        self.assertEqual(cursor, end)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["genre_flags"], ["documentary"])
+        self.assertLessEqual(start, NOW)
+        self.assertFalse(any(c in ("play_channel", "force_epg_update") for c, _ in self.client.calls))
+        self.assertNotIn("channels_ids", [f for c, f in self.client.calls if c == "search_epg"][0])
+        with self.assertRaises(api.APIError):
+            await self.guide.timeline(NOW+29*86400)
+
     async def test_browse_current_programme_paging_and_overlap(self):
         future = NOW + 48 * 3600
         self.client.epg = grouped(("C1", [program(), program("P2", "Zukunft", NOW+100),

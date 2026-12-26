@@ -59,7 +59,7 @@ A sortable Home Assistant flex-table-card example is in `examples/recordings-das
 
 After updating the integration and restarting Home Assistant, register this dashboard resource once under **Settings → Dashboards → Resources → Add resource** (advanced mode may be necessary):
 
-- URL: `/tvmosaic_monitor/recordings-card-0.8.14.js`
+- URL: `/tvmosaic_monitor/recordings-card-0.8.15.js`
 - Type: JavaScript module
 
 Add a manual dashboard card using [examples/management-dashboard.yaml](examples/management-dashboard.yaml):
@@ -436,3 +436,12 @@ Update and restart the integration and replace the dashboard JavaScript resource
 The new search replaces the previous channel, query and scope only after a successful non-empty result. The current information window stays open, retaining the selected programme if it is still present, with episodes ordered chronologically and navigable through the fixed previous/next controls. The new filter survives a recording refresh or dashboard reload; manually editing the search/filter restores ordinary keyword matching. Searching is read-only and does not create recording rules.
 
 Update and restart the integration and replace the dashboard JavaScript resource with `/tvmosaic_monitor/recordings-card-0.8.14.js`. No dashboard YAML change is needed.
+
+
+## Version 0.8.15: desktop programme grid, stable EPG paging and external streams
+
+- The desktop dashboard gains **Programmübersicht**, also available as a standalone card with `mode: timeline`. Each TV channel is one horizontal row, ordered by channel number; channels without EPG remain visible. A six-hour window uses the existing EPG data without tuning a channel. Move between windows or choose a date. Set `timeline_rows: 8` (3–24) in YAML for the default number of visible rows, or choose it in the card; the last choice is saved locally. Both axes scroll, with channel labels and times fixed. The mobile dashboard retains its four tabs.
+- Programme colours use EPG flags/categories first, then conservative title/description keywords: sport green, film purple, news blue, entertainment amber, documentary teal, unknown grey. Fallback classification is approximate. Click a programme for information and the existing recording/live actions where available.
+- Desktop single-channel EPG browsing still loads 48-hour increments; new rows append to the existing table instead of replacing its scroll container. This does not change the mobile list.
+- **VLC** now continues through the HA relay after closing the playback dialog or changing dashboard, including on mobile. **Externe Streams** lists only the authenticated user's own sessions and can stop them explicitly. A maximum of one managed external session per user and integration entry is allowed; an actively read session must be stopped before opening another, while an unused prior session is replaced. Successful media writes renew the two-minute idle timeout; browser heartbeats and listing do not. Cleanup runs every 30 seconds; the existing 12-hour maximum lifetime remains. If VLC itself stops reading in the background, the link may expire. This change applies to the HA relay, not independent direct TV Mosaic URLs or other Kodi/Cast clients.
+- Update the integration, restart Home Assistant, and replace the frontend module resource with `/tvmosaic_monitor/recordings-card-0.8.15.js`. No mandatory card YAML change. Existing channel and recording configuration are not modified.

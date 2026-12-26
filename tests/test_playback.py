@@ -81,6 +81,32 @@ class PlaybackTest(unittest.IsolatedAsyncioTestCase):
         self.client.request=request
         self.store=playback.PlaybackStore()
 
+    async def test_external_lifecycle_limit_and_ownership(self):
+        first = await self.store.open(self.client, "user", "entry", "live", "stream1", "native", external=True)
+        session = self.store.owned(first["session"], "user", "entry")
+        session.readers = 1
+        self.assertEqual(self.store.external_list("user", "entry")[0]["title"], "TV")
+        self.assertEqual(self.store.external_list("other", "entry"), [])
+        self.assertEqual(self.store.external_list("user", "other"), [])
+        with self.assertRaises(api.APIError):
+            await self.store.open(self.client, "user", "entry", "recording", "record1", "native", external=True)
+        session.readers = 0
+        second = await self.store.open(self.client, "user", "entry", "recording", "record1", "native", external=True)
+        self.assertEqual(len(self.store.sessions), 1)
+        self.assertTrue(session.closed)
+        self.assertIn(("stop_channel", {"client_id": self.calls[1][1]["client_id"]}), self.calls)
+        relay = self.store.owned(second["session"], "user", "entry")
+        relay.touched -= 60
+        touched = relay.touched
+        self.store.keepalive(second["session"], "user", "entry")
+        self.store.lookup(second["session"], second["path"].split("/")[-1])
+        self.assertEqual(relay.touched, touched)
+        relay.touched -= playback.IDLE
+        await self.store.reap()
+        self.assertEqual(self.store.sessions, {})
+        with self.assertRaises(api.APIError):
+            await self.store.open(self.client, "user", "entry", "recording", "record1", "transcoded", external=True)
+
     async def test_resume_cache_and_explicit_save(self):
         self.assertEqual(await self.client.resume_position("record1"),1800)
         self.assertEqual(await self.client.resume_position("record1"),1800)
@@ -302,7 +328,10 @@ class PlaybackTest(unittest.IsolatedAsyncioTestCase):
                 self.calls.append((url, kwargs))
                 return Response()
         self.client.session = HttpClient()
-        result = await self.store.open(self.client, "user", "entry", "recording", "record1", "native")
+        result = await self.store.open(self.client, "user", "entry", "recording", "record1", "native", external=True)
+        relay = self.store.owned(result["session"], "user", "entry")
+        relay.touched -= 60
+        previous = relay.touched
         async def handler(request):
             return await playback.serve_media(self.store, request,
                 request.match_info["token"], request.match_info["key"], external=True)
@@ -312,6 +341,7 @@ class PlaybackTest(unittest.IsolatedAsyncioTestCase):
             response = await http.get(result["external_path"], headers={"Range": "bytes=10-"})
             self.assertEqual(response.status, 206)
             self.assertEqual(await response.read(), raw)
+            self.assertGreater(relay.touched, previous)
             self.assertEqual(response.headers["Content-Type"], "video/mp2t")
             self.assertEqual(response.headers["Content-Range"], Response.headers["Content-Range"])
             self.assertEqual(self.client.session.calls[-1][1]["headers"]["Range"], "bytes=10-")

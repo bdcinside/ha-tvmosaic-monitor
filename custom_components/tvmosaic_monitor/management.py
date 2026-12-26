@@ -117,7 +117,7 @@ async def websocket_manage(hass, connection, msg):
 
 @websocket_api.websocket_command({
     vol.Required("type"): f"{DOMAIN}/playback",
-    vol.Required("action"): vol.In(("live", "resume", "manual_resume", "diagnose_recording", "capabilities", "open", "close", "keepalive", "save", "cast_list", "cast_start", "cast_control")),
+    vol.Required("action"): vol.In(("live", "resume", "manual_resume", "diagnose_recording", "capabilities", "open", "close", "keepalive", "save", "cast_list", "cast_start", "cast_control", "external_list")),
     vol.Optional("entry_id"): str,
     vol.Optional("ids"): vol.All([vol.All(str, vol.Length(min=1, max=512))], vol.Length(max=50)),
     vol.Optional("kind"): vol.In(("recording", "live", "thumbnail")),
@@ -127,6 +127,7 @@ async def websocket_manage(hass, connection, msg):
     vol.Optional("position"): vol.All(int, vol.Range(min=1, max=86400)),
     vol.Optional("expected_position"): vol.All(int, vol.Range(min=0, max=86400)),
     vol.Optional("sync", default=False): bool,
+    vol.Optional("external", default=False): bool,
     vol.Optional("resume", default=True): bool,
     vol.Optional("replace", default=False): bool,
     vol.Optional("player"): vol.All(str, vol.Length(min=1,max=255)),
@@ -172,13 +173,15 @@ async def websocket_playback(hass, connection, msg):
             ids = msg.get("ids", [])
             if len(ids) != 1 or "kind" not in msg or "mode" not in msg:
                 raise APIError("Specify exactly one media item and playback mode")
-            result.update(await store.open(client,user,entry.entry_id,msg["kind"],ids[0],msg["mode"],msg["height"]))
+            result.update(await store.open(client,user,entry.entry_id,msg["kind"],ids[0],msg["mode"],msg["height"],msg.get("external", False)))
             if not permissions["direct_url"]:
                 result.pop("url", None)
-            if msg["sync"] and msg["kind"] == "recording":
+            if msg["sync"] and not msg.get("external", False) and msg["kind"] == "recording":
                 session = store.owned(result["session"],user,entry.entry_id)
                 await store.enable_resume(session)
                 result.update(store.sync_info(session))
+        elif action == "external_list":
+            result["sessions"] = store.external_list(user, entry.entry_id)
         elif action == "cast_list":
             result.update(hass.data[DOMAIN]["cast"].listing(user,entry.entry_id))
             for key in ("players", "sessions"):
@@ -249,7 +252,7 @@ async def websocket_series(hass, connection, msg):
 
 @websocket_api.websocket_command({
     vol.Required("type"): f"{DOMAIN}/guide",
-    vol.Required("action"): vol.In(("channels", "browse", "search", "record", "series_prepare", "series_confirm", "series_execute")),
+    vol.Required("action"): vol.In(("channels", "browse", "timeline", "search", "record", "series_prepare", "series_confirm", "series_execute")),
     vol.Optional("entry_id"): str,
     vol.Optional("query"): vol.All(str, vol.Length(min=3, max=128)),
     vol.Optional("scope"): vol.In(("title", "description", "all")),
@@ -283,6 +286,10 @@ async def websocket_guide(hass, connection, msg):
         elif action == "browse":
             rows, start, end, next_start = await guide.browse(msg.get("channel_id"), msg.get("start"))
             result.update(rows=rows, window_start=start, window_end=end, next_start=next_start,
+                          server=server_header(coordinator))
+        elif action == "timeline":
+            channels, rows, start, end, next_start = await guide.timeline(msg.get("start"))
+            result.update(channels=channels, rows=rows, window_start=start, window_end=end, next_start=next_start,
                           server=server_header(coordinator))
         elif action == "search":
             rows, limited, fallback = await guide.search(msg.get("query"), msg.get("scope"), msg.get("channel_id"))
@@ -385,7 +392,7 @@ async def async_setup_management(hass):
         StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.11.js", str(Path(__file__).parent / "recordings-card.js"), False),
         StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.12.js", str(Path(__file__).parent / "recordings-card.js"), False),
         StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.13.js", str(Path(__file__).parent / "recordings-card.js"), False),
-        StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.14.js", str(Path(__file__).parent / "recordings-card.js"), False),
+        StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.15.js", str(Path(__file__).parent / "recordings-card.js"), False),
         StaticPathConfig(f"/{DOMAIN}/hls-light-1.6.13.js", str(Path(__file__).parent / "vendor" / "hls-light-1.6.13.js"), True),
         StaticPathConfig(f"/{DOMAIN}/mpegts-1.8.2.js", str(Path(__file__).parent / "vendor" / "mpegts-1.8.2.js"), True),
     ])

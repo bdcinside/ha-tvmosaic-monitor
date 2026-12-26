@@ -354,9 +354,9 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(mergedCalls.find(c=>c[0]==='open')[1].kind,'live');
   assert.equal(mergedCalls.find(c=>c[0]==='open')[1].ids[0],'same');
-  mixedDialog.find(el=>el.attributes['aria-label']==='Live-Wiedergabe beenden').dispatch('click');
+  mixedDialog.find(el=>el.attributes['aria-label']==='Schließen – VLC läuft weiter').dispatch('click');
   await new Promise(resolve=>setImmediate(resolve));
-  assert.equal(mergedCalls.find(c=>c[0]==='close')[1].session,'merged-live');
+  assert.equal(mergedCalls.some(c=>c[0]==='close'),false,'VLC survives closing the dialog');
   const reopenedMixed=new Card();reopenedMixed.setConfig({mode:'unified'});
   assert.deepEqual([...reopenedMixed.visibleKinds],['archive','live']);
   // Live failure is isolated, recordings remain available for management.
@@ -442,9 +442,10 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   assert.equal(choices.hidden,true);
   assert.equal(playerDialog.find(el=>el.className==='play-controls').hidden,true);
   assert.equal(playerDialog.find(el=>el.tag==='video'),undefined,'A link-only target must not launch a second stream');
-  playerDialog.find(el=>el.attributes['aria-label']==='Live-Wiedergabe beenden').dispatch('click');
+  playerDialog.find(el=>el.attributes['aria-label']==='Schließen – VLC läuft weiter').dispatch('click');
   await new Promise(resolve=>setImmediate(resolve));
-  assert.equal(playbackCalls.find(r=>r[0]==='close')[1].session,'scoped');
+  assert.equal(playbackCalls.some(r=>r[0]==='close'),false,'Closing the VLC dialog detaches instead of revoking the relay');
+  assert.equal(playbackCalls.find(r=>r[0]==='open')[1].external,true);
   let hlsConfig,hlsEvents={},hlsDestroyed=false;
   class HlsMock {
     static isSupported(){return true}
@@ -490,7 +491,7 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   assert.equal(playbackCalls.filter(r=>r[0]==='open').at(-1)[1].sync,false);
   assert.ok(explicitVlc.find(el=>el.textContent==='▶ In VLC öffnen'));
   assert.equal(explicitVlc.find(el=>el.tag==='video'),undefined);
-  explicitVlc.find(el=>el.attributes['aria-label']==='Live-Wiedergabe beenden').dispatch('click');
+  explicitVlc.find(el=>el.attributes['aria-label']==='Schließen – VLC läuft weiter').dispatch('click');
   await new Promise(resolve=>setImmediate(resolve));
   liveCard.shadowRoot.find(el=>el.textContent==='▶ Live').dispatch('click');
   const highDialog=liveCard.shadowRoot.find(el=>el.className==='player-dialog');highDialog.isConnected=true;
@@ -733,7 +734,7 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   assert.equal(serverPosition,1440);assert.equal(manualSave.disabled,true);
   manual.find(el=>el.textContent==='Neu laden').dispatch('click');await new Promise(resolve=>setImmediate(resolve));
   assert.equal(manualInput.value,'25:00');manualSave.dispatch('click');await new Promise(resolve=>setImmediate(resolve));assert.equal(serverPosition,1500);
-  seekDialog.find(el=>el.attributes['aria-label']==='Wiedergabe schließen').dispatch('click');await new Promise(resolve=>setImmediate(resolve));
+  seekDialog.find(el=>el.attributes['aria-label']==='Schließen – VLC läuft weiter').dispatch('click');await new Promise(resolve=>setImmediate(resolve));
   // Start cast via server-managed websocket; browser never opens a local stream.
   const remote=new Card();remote.setConfig({mode:'unified'});remote._hass={states:{}};
   const remoteCalls=[];
@@ -812,7 +813,7 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   assert.equal(raceCalls.filter(c=>c[0]==='cast_start')[1][1].replace,true);
   // Tabbed card: persistent child instances, independent view state, no hidden-tab loads.
   const dashboardCard=new Card();dashboardCard.setConfig({mode:'dashboard',cellspacing:2,view_id:'dashboardCard-test',grid_options:{columns:'full'}});
-  assert.equal(dashboardCard.subcards.length,4);assert.equal(dashboardCard.activeTab,'unified');
+  assert.equal(dashboardCard.subcards.length,5);assert.ok(dashboardCard.tabs.has('timeline'));assert.equal(dashboardCard.activeTab,'unified');
   const [recTab,liveTab,seriesTab,epgTab]=dashboardCard.subcards;
   assert.equal(dashboardCard.panes.get('unified').hidden,false);assert.equal(dashboardCard.panes.get('live').hidden,true);
   assert.equal(recTab.shadowRoot.find(el=>el.attributes['data-kind']==='live'),undefined);
@@ -987,8 +988,47 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   assert.ok(mcss.includes('min-height:44px'));assert.ok(mcss.includes('.mobile-list'));
   assert.ok(mcss.includes('.mobile-list{display:grid;gap:2px'));assert.ok(mcss.includes('.mobile-action-menu[hidden]{display:none}'));
   const dashboardStyle=mobile.shadowRoot.find(el=>el.tag==='style').textContent;assert.ok(dashboardStyle.includes('.tabs{grid-template-columns:repeat(4,minmax(0,1fr));gap:3px'));
-  assert.equal(mobile.tabs.get('series').textContent,'Serien');assert.equal(mobile.tabs.get('epg').textContent,'EPG');
+  assert.equal(mobile.tabs.has('timeline'),false);assert.equal(mobile.tabs.get('series').textContent,'Serien');assert.equal(mobile.tabs.get('epg').textContent,'EPG');
   console.log('Mobile dashboard: isolated preferences and tabs, compact list paging, search and sort, large targets, per-row and batch actions, live/EPG recording and series actions verified.');
+  }
+  // Desktop-only horizontal programme guide and persistent row-count settings.
+  {
+    const clock=Math.floor(Date.now()/1800000)*1800,card=new Card(),calls=[];
+    card.setConfig({mode:'timeline',timeline_rows:10,view_id:'horizontal-guide-test'});
+    card.isConnected=true;
+    card._hass={callWS:async req=>{
+      calls.push(req);
+      if(req.action==='timeline'){
+        const start=req.start??clock;
+        return {channels:[{id:'one',name:'ZDF',number:2},{id:'empty',name:'Keine Daten',number:23}],
+          rows:[{id:'p',channel_id:'one',program_id:'p',title:'Unbekannter Titel',genre_flags:['documentary'],start:start-60,end:start+1800}],
+          window_start:start,window_end:start+21600,next_start:start+21600};
+      }
+      if(req.action==='external_list')return {sessions:[{session:'own-vlc',title:'ZDF',readers:1}]};
+      if(req.action==='close')return {};
+      throw Error('unexpected '+req.action);
+    }};
+    await card.load(true);
+    assert.equal(calls[0].action,'timeline');
+    assert.equal(card.tableScroll.style.maxHeight,'516px');
+    assert.ok(card.shadowRoot.find(el=>el.textContent==='Keine Programmdaten'));
+    const programme=card.shadowRoot.find(el=>el.className==='timeline-program');
+    assert.equal(programme.style.borderLeftColor,'#159b99');
+    assert.equal(programme.style.left,'0px');
+    assert.equal(card.timelineGenre({title:'Tagesschau'}),'news');
+    assert.equal(card.timelineGenre({title:'Unbekannt'}),'unknown');
+    const select=card.shadowRoot.find(el=>el.attributes['aria-label']==='Sichtbare Senderzeilen');
+    select.value='5';select.dispatch('change');assert.equal(card.timelineRows,5);
+    assert.equal(card.tableScroll.style.maxHeight,'276px');
+    card.shadowRoot.find(el=>el.textContent==='6 Std. ›').dispatch('click');
+    await new Promise(resolve=>setImmediate(resolve));assert.equal(calls.at(-1).start,clock+21600);
+    card.showExternalControls();await new Promise(resolve=>setImmediate(resolve));
+    const dialog=card.shadowRoot.find(el=>el.className==='player-dialog');
+    assert.ok(dialog.find(el=>el.textContent==='ZDF'));
+    dialog.find(el=>el.textContent==='■ Stopp').dispatch('click');await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(calls.find(c=>c.action==='close').session,'own-vlc');dialog.close();
+    const restored=new Card();restored.setConfig({mode:'timeline',view_id:'horizontal-guide-test'});assert.equal(restored.timelineRows,5);
+    assert.throws(()=>new (registry.get('tvmosaic-mobile-card'))().setConfig({mode:'timeline'}));
   }
   // Sender timeline: default All channels has no programme query, selected sender
   // immediately loads a chronological 48h window, and scrolling extends it.
@@ -1022,10 +1062,12 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
     assert.equal(calls.at(-1).action,'browse');assert.equal(calls.at(-1).channel_id,'A');assert.equal(calls.at(-1).query,undefined);
     assert.deepEqual(Array.from(timeline.filtered(),r=>r.program_id),['current','later','future']);
     assert.equal(timeline.shadowRoot.find(el=>el.tag==='tbody').children.length,3);
-    const firstScroll=timeline.tableScroll;firstScroll.scrollHeight=1000;firstScroll.clientHeight=500;firstScroll.scrollTop=450;
+    const firstScroll=timeline.tableScroll,firstBody=timeline.guideBody,firstRow=firstBody.children[0];firstScroll.scrollHeight=1000;firstScroll.clientHeight=500;firstScroll.scrollTop=450;
     firstScroll.dispatch('scroll');await flush();
     assert.equal(calls.filter(c=>c.action==='browse').length,2);
     assert.equal(timeline.rows.length,4,'Overlapping chunks are deduplicated and other senders excluded');
+    assert.equal(timeline.tableScroll,firstScroll,'The desktop scroll container is never replaced during append');
+    assert.equal(timeline.guideBody,firstBody);assert.equal(firstBody.children[0],firstRow);
     assert.equal(timeline.tableScroll.scrollTop,450);
     assert.ok(button(timeline,'Weitere 48 Std. laden'));
     const loadedUntil=timeline.guideUntil;

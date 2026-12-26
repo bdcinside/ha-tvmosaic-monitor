@@ -19,6 +19,8 @@ GUIDE_LIMIT = 1000
 GUIDE_FALLBACK_DAYS = 28
 GUIDE_WINDOW = 24 * 3600
 GUIDE_BROWSE_WINDOW = 48 * 3600
+GUIDE_TIMELINE_WINDOW = 6 * 3600
+GUIDE_TIMELINE_LIMIT = 4000
 GUIDE_TIMEOUT = 45
 MAX_MARGIN = 120
 KEEP_VALUES = (0, 1, 2, 3, 4, 5, 6, 7, 10)
@@ -61,7 +63,10 @@ def guide_row(channel, program):
         "duration_seconds": duration, "episode_title": episode_title,
         "episode_title_source": episode_source, "production_year": year,
         "production_year_source": source, "season": season, "episode": episode,
-        "genre": program.findtext("categories"), "details": asdict(program_details(program)),
+        "genre": program.findtext("categories"),
+        "genre_flags": [tag for tag in ("movie", "news", "sports", "documentary", "show", "reality",
+                                        "entertainment", "series", "music", "children")
+                        if flag(program, "cat_" + tag) is True], "details": asdict(program_details(program)),
         "locked": flag(channel, "channel_child_lock") is True,
         "scheduled": flag(program, "is_record") is True,
         "series_capable": flag(program, "is_series") is True,
@@ -241,6 +246,43 @@ class GuideManager:
             ordered = sorted(rows.values(), key=lambda r: (r["start"], r["id"]))
             self.mark_scheduled(ordered, keys)
             return ordered, start, end, end if end < horizon else None
+
+    async def timeline(self, start=None):
+        """Read a small all-channel window, including names with no EPG."""
+        now = int(time.time())
+        earliest = now // 1800 * 1800
+        horizon = now + GUIDE_FALLBACK_DAYS * 86400
+        if start is not None and (type(start) is not int or start >= horizon):
+            raise APIError("Programmübersicht ist auf die nächsten 28 Tage begrenzt.")
+        start = max(earliest, start if start is not None else earliest)
+        end = min(start + GUIDE_TIMELINE_WINDOW, horizon)
+        async with self.search_lock:
+            channels = await self.client.request("get_channels")
+            names = sorted(
+                [{"id": cid, "name": c.findtext("channel_name") or cid,
+                  "number": number(c.findtext("channel_number"))}
+                 for cid, c in channel_index(channels).items()],
+                key=lambda r: (r["number"] is None, r["number"] or 0, r["name"].casefold(), r["id"]))
+            try:
+                keys = active_epg_schedule_keys(await self.client.request("get_schedules"))
+            except AuthError:
+                raise
+            except APIError:
+                keys = None
+            rows = {}
+            try:
+                async with asyncio.timeout(GUIDE_TIMEOUT):
+                    async for epg in self.read_window(start, end):
+                        matches, _ = parse_guide(channels, epg, None, "all", start,
+                                                 GUIDE_TIMELINE_LIMIT + 1, None, start, end)
+                        rows.update((row["id"], row) for row in matches)
+                        if len(rows) > GUIDE_TIMELINE_LIMIT:
+                            raise APIError("Zu viele Sendungen im Zeitfenster.")
+            except TimeoutError as exc:
+                raise APIError("Programmübersicht konnte nicht vollständig geladen werden.") from exc
+            ordered = sorted(rows.values(), key=lambda r: (r["start"], r["id"]))
+            self.mark_scheduled(ordered, keys)
+            return names, ordered, start, end, end if end < horizon else None
 
     async def search(self, query, scope, channel_id=None):
         query = search_term(query)

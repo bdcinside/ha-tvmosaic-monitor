@@ -37,7 +37,7 @@ def require_access(user, options, endpoint, msg):
         required = "view"
     elif endpoint == "guide":
         required = {
-            "channels": "view", "browse": "view", "search": "view",
+            "channels": "view", "browse": "view", "timeline": "view", "search": "view",
             "record": "series_manage" if msg.get("series") else "record",
             "series_prepare": "series_manage", "series_confirm": "series_manage",
             "series_execute": "series_manage",
@@ -46,7 +46,7 @@ def require_access(user, options, endpoint, msg):
         required = {
             "live": "view", "resume": "play", "manual_resume": "play",
             "diagnose_recording": "diagnose", "capabilities": "play", "open": "play",
-            "close": "play", "keepalive": "play", "save": "play",
+            "close": "play", "keepalive": "play", "save": "play", "external_list": "play",
             "cast_list": "play", "cast_start": "play", "cast_control": "play",
         }.get(action)
     else:

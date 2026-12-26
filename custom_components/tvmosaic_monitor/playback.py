@@ -164,6 +164,8 @@ class Session:
     sync_enabled: bool = False
     sync_baseline: int | None = None
     sync_message: str | None = None
+    external: bool = False
+    title: str | None = None
 
     def __post_init__(self):
         self.origin = self.root.origin()
@@ -258,19 +260,29 @@ class PlaybackStore:
                     "nonzero_range": outcome, "same_sample": same_sample,
                     "probes": [head, prefix] + ([probe] if probe is not None else [])}
 
-    async def open(self, client, user, entry, kind, object_id, mode, height=480):
+    async def open(self, client, user, entry, kind, object_id, mode, height=480, external=False):
         async with self.lock:
             await self.reap()
+            if external:
+                if mode != "native" or kind not in ("recording", "live"):
+                    raise APIError("Externe Wiedergabe benötigt einen nativen TV- oder Archivstream.")
+                for old in list(self.sessions.values()):
+                    if old.external and old.user_id == user and old.entry_id == entry:
+                        if old.readers and not old.closed:
+                            raise APIError("Externer Stream läuft bereits. Bitte in VLC oder in Externe Streams stoppen.")
+                        await self.close(old)
             if len(self.sessions) >= MAX_SESSIONS:
                 raise APIError("Too many playback sessions")
             if kind == "live" and any(s.kind == "live" and s.entry_id == entry and s.client_id is not None
                                       for s in self.sessions.values() if s.user_id == user):
                 raise APIError("Close the existing live playback before starting another")
             client_id = None
+            title = None
             if kind in ("recording", "thumbnail"):
                 row = client.archive_items.get(object_id)
                 if row is None:
                     raise APIError("Recording not found; refresh the archive")
+                title = row.title
                 raw_url = row.thumbnail_url if kind == "thumbnail" else row.playback_url
                 if not raw_url:
                     raise APIError("TV Mosaic supplied no media URL")
@@ -291,6 +303,7 @@ class PlaybackStore:
                     raise APIError("TV channel is no longer available")
                 if flag(channel, "channel_child_lock") is True:
                     raise APIError("Locked channels cannot be opened here")
+                title = channel.findtext("channel_name") or object_id
                 # Use a unique client ID, never a shared Kodi/TVMosaic session ID.
                 client_id = "ha" + secrets.token_hex(16)
                 fields = dict(channel_dvblink_id=object_id, client_id=client_id,
@@ -316,7 +329,7 @@ class PlaybackStore:
             else:
                 raise APIError("Invalid playback type")
             token = secrets.token_urlsafe(32)
-            session = Session(client, user, entry, token, mode, kind, url, client_id, object_id)
+            session = Session(client, user, entry, token, mode, kind, url, client_id, object_id, external=external, title=title)
             path = session.add_link(url)
             self.sessions[token] = session
             # The direct TV Mosaic URL never contains credentials; the dashboard relay is capability-bound.
@@ -331,8 +344,17 @@ class PlaybackStore:
             raise APIError("Playback session expired or not owned by this account")
         return session
 
+    def external_list(self, user, entry):
+        now = time.monotonic()
+        return [{"session": s.token, "kind": s.kind, "title": s.title or s.object_id,
+                 "readers": s.readers, "idle_seconds": int(now - s.touched)}
+                for s in self.sessions.values()
+                if s.external and s.user_id == user and s.entry_id == entry and not s.expired(now)]
+
     def keepalive(self, token, user, entry):
-        self.owned(token,user,entry).touched = time.monotonic()
+        session = self.owned(token, user, entry)
+        if not session.external:
+            session.touched = time.monotonic()
 
     def _resume_key(self, session):
         return (session.entry_id, session.object_id)
@@ -453,7 +475,8 @@ class PlaybackStore:
         session = self.sessions.get(token)
         if session is None or session.expired(time.monotonic()) or key not in session.links:
             raise web.HTTPNotFound()
-        session.touched = time.monotonic()
+        if not session.external:
+            session.touched = time.monotonic()
         return session, session.links[key]
 
 
@@ -579,15 +602,24 @@ async def serve_media(store, request, token, key, *, external=False):
                     common[header] = response.headers[header]
             output = web.StreamResponse(status=response.status, headers=common)
             await output.prepare(request)
+            async def write_chunk(data):
+                if session.external:
+                    # An abandoned connection must not keep an upstream
+                    # recording or live reader blocked in a socket write.
+                    await asyncio.wait_for(output.write(data), timeout=IDLE)
+                else:
+                    await output.write(data)
+                if data:
+                    session.touched = time.monotonic()
             try:
-                if not session.closed:
-                    await output.write(prefix)
+                if not session.expired(time.monotonic()):
+                    await write_chunk(prefix)
                 async for chunk in response.content.iter_chunked(65536):
                     if session.closed or session.expired(time.monotonic()):
                         break
-                    session.touched = time.monotonic()
-                    await output.write(chunk)
-            except (ConnectionResetError, asyncio.CancelledError):
+                    await write_chunk(chunk)
+            except (ConnectionResetError, asyncio.CancelledError, asyncio.TimeoutError):
+                output.force_close()
                 return output
             await output.write_eof()
             return output

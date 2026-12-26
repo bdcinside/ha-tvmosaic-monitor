@@ -129,6 +129,22 @@ class WebsocketBoundaryTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.conn.send_error.call_args.args[1], "unauthorized")
         self.fresh_rows.assert_not_called()
 
+    async def test_summary_reads_snapshot_without_server_io_and_respects_access(self):
+        tuner = types.SimpleNamespace(name="Test tuner", state="active", status="streaming",
+                                      aggregate=lambda key, mode: 80 if key == "quality" else None)
+        self.runtime.data = types.SimpleNamespace(tuners=[tuner])
+        self.globals["server_header"] = lambda _: {"tuners_in_use": 1}
+        await self.call("summary")
+        result = self.conn.send_result.call_args.args[1]
+        self.assertEqual(result["server"], {"tuners_in_use": 1})
+        self.assertEqual(result["tuners"][0]["quality"], 80)
+        self.assertIsNone(result["tuners"][0]["strength"])
+        self.fresh_rows.assert_not_called()
+        self.entry.options = {"allow_all_users": False}
+        await self.call("summary")
+        self.assertEqual(self.conn.send_error.call_args.args[1], "unauthorized")
+        self.conn.send_result.assert_not_called()
+
     async def test_playback_relay_only_for_non_admin(self):
         args = dict(action="open", kind="recording", mode="native", ids=["one"], height=480, sync=False)
         await self.call("playback", **args)

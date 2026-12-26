@@ -17,6 +17,7 @@ from .api import APIError, AuthError, TVMosaicClient
 from .const import DOMAIN, UPDATE_INTERVAL
 from .management import async_setup_management
 from .guide import GuideManager
+from .frontend import async_register_card
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [Platform.SENSOR, Platform.BUTTON]
@@ -61,6 +62,7 @@ class TVMosaicCoordinator(DataUpdateCoordinator):
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     await async_setup_management(hass)
+    await async_register_card(hass)
     return True
 
 

@@ -33,7 +33,7 @@ def require_access(user, options, endpoint, msg):
         required = "view" if action == "list" else None
         if action in ("prepare", "confirm", "execute") and msg.get("operation") in ("delete", "cancel", "stop"):
             required = msg["operation"]
-    elif endpoint == "series":
+    elif endpoint in ("series", "summary"):
         required = "view"
     elif endpoint == "guide":
         required = {

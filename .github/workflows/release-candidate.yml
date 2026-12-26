@@ -1,0 +1,50 @@
+name: Release candidate
+on:
+  push:
+    branches:
+      - release/v1.0.0-rc.1
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: python -m pip install aiohttp
+      - run: python -m unittest discover -s tests -v
+      - run: node --check custom_components/tvmosaic_monitor/recordings-card.js
+      - run: node tests/test_recordings_card.cjs
+      - name: Validate release files and version
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          p = Path('custom_components/tvmosaic_monitor')
+          assert json.loads((p/'manifest.json').read_text())['version'] == '1.0.0-rc.1'
+          for path in ('translations/de.json','translations/en.json','vendor/LICENSE-hls.txt','vendor/LICENSE-mpegts.txt','vendor/hls-light-1.6.13.js','vendor/mpegts-1.8.2.js'):
+              assert (p/path).is_file(), path
+          PY
+  prerelease:
+    needs: test
+    if: github.ref == 'refs/heads/release/v1.0.0-rc.1'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish pre-release only if tag does not exist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view v1.0.0-rc.1 >/dev/null 2>&1; then
+            echo "Pre-release already exists; not overwriting it."
+          else
+            gh release create v1.0.0-rc.1 --target "$GITHUB_SHA" --prerelease --title "TV Mosaic Monitor 1.0.0-rc.1" --notes-file docs/release-1.0.0-rc.1.md
+          fi

@@ -51,6 +51,33 @@ def server_header(coordinator):
 
 
 @websocket_api.websocket_command({
+    vol.Required("type"): f"{DOMAIN}/summary",
+    vol.Optional("entry_id"): str,
+})
+@websocket_api.async_response
+async def websocket_summary(hass, connection, msg):
+    """Read the coordinator snapshot only; no new API request or tuner activity."""
+    try:
+        entry = resolve_entry(hass, msg.get("entry_id"))
+        require_access(connection.user, entry.options, "summary", msg)
+        coordinator = entry.runtime_data
+        header = server_header(coordinator)
+        tuners = []
+        if header is not None:
+            for tuner in coordinator.data.tuners:
+                tuners.append({
+                    "name": tuner.name, "state": tuner.state, "status": tuner.status,
+                    "strength": tuner.aggregate("strength", "min"),
+                    "quality": tuner.aggregate("quality", "min"),
+                })
+        connection.send_result(msg["id"], {"server": header, "tuners": tuners})
+    except PermissionDenied as exc:
+        connection.send_error(msg["id"], "unauthorized", str(exc))
+    except APIError as exc:
+        connection.send_error(msg["id"], "tvmosaic_error", str(exc))
+
+
+@websocket_api.websocket_command({
     vol.Required("type"): f"{DOMAIN}/manage",
     vol.Required("action"): vol.In(("list", "prepare", "confirm", "execute")),
     vol.Required("operation"): vol.In(OPERATIONS),
@@ -392,10 +419,13 @@ async def async_setup_management(hass):
         StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.11.js", str(Path(__file__).parent / "recordings-card.js"), False),
         StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.12.js", str(Path(__file__).parent / "recordings-card.js"), False),
         StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.13.js", str(Path(__file__).parent / "recordings-card.js"), False),
+        StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.14.js", str(Path(__file__).parent / "recordings-card.js"), False),
         StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.15.js", str(Path(__file__).parent / "recordings-card.js"), False),
+        StaticPathConfig(f"/{DOMAIN}/recordings-card-1.0.0-rc.1.js", str(Path(__file__).parent / "recordings-card.js"), False),
         StaticPathConfig(f"/{DOMAIN}/hls-light-1.6.13.js", str(Path(__file__).parent / "vendor" / "hls-light-1.6.13.js"), True),
         StaticPathConfig(f"/{DOMAIN}/mpegts-1.8.2.js", str(Path(__file__).parent / "vendor" / "mpegts-1.8.2.js"), True),
     ])
+    websocket_api.async_register_command(hass, websocket_summary)
     websocket_api.async_register_command(hass, websocket_manage)
     websocket_api.async_register_command(hass, websocket_playback)
     websocket_api.async_register_command(hass, websocket_series)

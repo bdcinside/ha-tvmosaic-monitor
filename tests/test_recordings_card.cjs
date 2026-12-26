@@ -37,12 +37,12 @@ const context={
   localStorage:{getItem:key=>preferences.get(key)??null,setItem:(key,value)=>preferences.set(key,value)},
   HTMLElement:Element,
   customElements:{get:name=>registry.get(name), define:(name,cls)=>registry.set(name,cls)},
-  window:{location:{origin:'http://homeassistant.local:8123'},navigator:{userAgent:'Mozilla/5.0 (Linux; Android 17)'}},
+  window:{location:{origin:'http://homeassistant.local:8123'},navigator:{language:'de-DE',userAgent:'Mozilla/5.0 (Linux; Android 17)'}},
   URL, setInterval:(cb,ms)=>{intervals.push({cb,ms});return intervals.length}, clearInterval:()=>{}, setTimeout, clearTimeout,
   document:{createElement:name=>registry.has(name)?new (registry.get(name))():new Element(name)}
 };
 vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../custom_components/tvmosaic_monitor/recordings-card.js'),'utf8'),context);
-const Card=registry.get('tvmosaic-recordings-card-v8');
+const Card=registry.get('tvmosaic-dashboard-card');
 assert.notEqual(Card,OldRecordingCard);
 assert.equal(registry.get('tvmosaic-recordings-card'),OldRecordingCard);
 assert.equal(registry.get('tvmosaic-recordings-card-v2'),OldRecordingCard);
@@ -51,8 +51,30 @@ assert.ok(fs.readFileSync(path.join(__dirname,'../custom_components/tvmosaic_mon
 const freshRegistry=new Map();
 const freshContext={...context,window:{...context.window},customElements:{get:name=>freshRegistry.get(name),define:(name,cls)=>freshRegistry.set(name,cls)}};
 vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../custom_components/tvmosaic_monitor/recordings-card.js'),'utf8'),freshContext);
-assert.ok(freshRegistry.get('tvmosaic-recordings-card-v2').prototype instanceof freshRegistry.get('tvmosaic-recordings-card-v8'));
-assert.ok(freshRegistry.get('tvmosaic-recordings-card').prototype instanceof freshRegistry.get('tvmosaic-recordings-card-v8'));
+assert.ok(freshRegistry.get('tvmosaic-recordings-card-v2').prototype instanceof freshRegistry.get('tvmosaic-dashboard-card'));
+assert.ok(freshRegistry.get('tvmosaic-recordings-card').prototype instanceof freshRegistry.get('tvmosaic-dashboard-card'));
+// Stable types, legacy aliases, language isolation and read-only cards.
+assert.ok(freshRegistry.get('tvmosaic-recordings-card-v8').prototype instanceof freshRegistry.get('tvmosaic-dashboard-card'));
+assert.equal(freshContext.window.customCards.filter(c=>c.type.startsWith('tvmosaic-')).length,4);
+for(const type of ['tvmosaic-dashboard-card','tvmosaic-mobile-card','tvmosaic-tuners-card','tvmosaic-storage-card']){
+  assert.ok(freshRegistry.get(type));
+  assert.equal(typeof freshRegistry.get(type).getConfigElement,'function');
+}
+const english=new Card();english.setConfig({mode:'unified'});english._hass={language:'en'};
+const german=new Card();german.setConfig({mode:'unified'});german._hass={language:'de'};
+assert.equal(english.status({kind:'planned'}),'Scheduled');
+assert.equal(german.status({kind:'planned'}),'Geplant');
+assert.ok(english.columns().some(c=>c[1]==='Title'));
+assert.ok(german.columns().some(c=>c[1]==='Titel'));
+assert.equal(english.t('Keine Berechtigung für diese TV-Mosaic-Funktion.'),'No permission for this TV Mosaic function.');
+const storage=new (registry.get('tvmosaic-storage-card'))();
+storage.setConfig({});storage._hass={language:'en'};storage.data={server:{free_gib:150,total_gib:1000,used_gib:850},tuners:[]};storage.render();
+assert.ok(storage.shadowRoot.find(el=>el.textContent==='Free'));
+const tuners=new (registry.get('tvmosaic-tuners-card'))();
+tuners.setConfig({});tuners._hass={language:'de'};tuners.data={server:{tuners_detected:2,tuners_configured:2,tuners_in_use:1},tuners:[{name:'Tuner 1',status:'streaming',quality:90}]};tuners.render();
+assert.ok(tuners.shadowRoot.find(el=>el.textContent==='Tuner 1'));
+assert.ok(tuners.shadowRoot.find(el=>el.textContent==='Belegt'));
+console.log('Stable card picker, German/English isolation, tuner and storage rendering verified.');
 // Authenticated ordinary accounts can use playback and the EPG, but only
 // explicitly granted destructive or recurring-rule controls are rendered.
 const restricted=new Card();

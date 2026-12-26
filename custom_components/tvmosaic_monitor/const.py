@@ -1,3 +1,4 @@
 DOMAIN = "tvmosaic_monitor"
 DEFAULT_PORT = 9270
 UPDATE_INTERVAL = 30
+VERSION = "1.0.0-rc.1"

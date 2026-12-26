@@ -1,5 +1,5 @@
 /* TV Mosaic recording manager. Embedded video uses locally bundled HLS. */
-const TVMOSAIC_CARD_VERSION = "1.0.0-rc.2";
+const TVMOSAIC_CARD_VERSION = "1.0.0-rc.3";
 let TVMOSAIC_HLS_PROMISE;
 const TVMOSAIC_CARD_TAG = "tvmosaic-dashboard-card";
 const TVMOSAIC_MOBILE_TAG = "tvmosaic-mobile-card";
@@ -11,6 +11,7 @@ const TVMOSAIC_GENRES = [
 ];
 const TVMOSAIC_REFRESH_MS=120000, TVMOSAIC_SERIES_REFRESH_MS=300000, TVMOSAIC_INTERACTION_MS=15000;
 const TVMOSAIC_VIEW_CACHE=new Map();
+const TIMELINE_VIEW=21600,TIMELINE_BLOCK=43200,TIMELINE_BATCH=12,TIMELINE_CACHE_MS=600000,TIMELINE_CACHE_MAX=96;
 const TVMOSAIC_COLOURS=`
   :host{
     --tvm-active:var(--tvmosaic-active-color,#dc2626);
@@ -46,7 +47,11 @@ const TVMOSAIC_EN = {
   "mode: dashboard, unified, series, epg, timeline, live, planned, archive, active, both oder all erforderlich": "mode must be dashboard, unified, series, epg, timeline, live, planned, archive, active, both or all",
   "cellspacing muss zwischen 0 und 32 Pixeln liegen": "cellspacing must be between 0 and 32 pixels",
   "gap muss zwischen 0 und 64 Pixeln liegen": "gap must be between 0 and 64 pixels",
-  "timeline_rows: 3 bis 24 Senderzeilen": "timeline_rows: 3 to 24 channel rows",
+  "Weitere 12 Sender laden": "Load 12 more channels",
+  "Aufnahme geplant oder läuft": "Recording scheduled or in progress",
+  "Aufnahme nicht mehr eindeutig zugeordnet. Bitte aktualisieren.": "Recording no longer matches uniquely. Please refresh.",
+  "Ungültige Sendergruppe.": "Invalid channel group.",
+  "Mindestens ein TV-Sender ist nicht verfügbar.": "At least one TV channel is unavailable.",
   "TV Mosaic Ansichten": "TV Mosaic views",
   "Programmübersicht": "Programme guide",
   "Serien": "Series",
@@ -609,11 +614,9 @@ class TVMosaicRecordingsCard extends HTMLElement {
     if (typeof cellspacing !== 'number' || !Number.isFinite(cellspacing) || cellspacing < 0 || cellspacing > 32) throw new Error(this.t('cellspacing muss zwischen 0 und 32 Pixeln liegen'));
     if(['both','all'].includes(config.mode)&&(typeof(config.gap??2)!=='number'||!Number.isFinite(config.gap??2)||(config.gap??2)<0||(config.gap??2)>64))throw new Error(this.t('gap muss zwischen 0 und 64 Pixeln liegen'));
     // HA may reapply the same configuration after returning from a card/dialog.
-    const timelineRows=config.timeline_rows??8;
-    if(!Number.isInteger(timelineRows)||timelineRows<3||timelineRows>24)throw new Error(this.t('timeline_rows: 3 bis 24 Senderzeilen'));
-    const normalized={...config,cellspacing,timeline_rows:timelineRows};
+    const normalized={...config,cellspacing};delete normalized.timeline_rows;
     const viewLocation=config.view_id||globalThis.window?.location?.pathname||'default';
-    if(this.config&&this.viewLocation===viewLocation&&['mode','cellspacing','gap','entry_id','player_entity','view_id','title','dashboard_child','mobile_layout','timeline_rows'].every(k=>normalized[k]===this.config[k]))return;
+    if(this.config&&this.viewLocation===viewLocation&&['mode','cellspacing','gap','entry_id','player_entity','view_id','title','dashboard_child','mobile_layout'].every(k=>normalized[k]===this.config[k]))return;
     if(this.config){this.captureScroll();this.persistViewState()}
     this.unwatchMobileViewport();this.stopPolling();this.releasePlayback();this.loadEpoch++;this.refreshing=false;this.busy=false;
     this.cellspacing = cellspacing;this.config = normalized;this.entryId = config.entry_id;
@@ -624,7 +627,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
     this.query='';this.guideScope='all';this.guideSeriesFilter=null;this.guideSearched=false;this.guideLimited=false;this.guideFallback=false;
     this.guideChannel='';this.guideChannels=null;this.guideChannelsLoading=false;this.guideChannelsError=false;this.guideChannelSelect=null;
     this.guideAnchor=null;this.guideUntil=null;this.guideNext=null;this.guideLoadingMore=false;
-    this.timelineRows=timelineRows;this.timelineStart=null;this.timelineRequestedStart=undefined;this.timelineEnd=null;this.timelineNext=null;this.timelineChannels=[];
+    this.timelineCount=TIMELINE_BATCH;this.timelineStart=null;this.timelineEnd=null;this.timelineChannels=[];this.timelineAllChannels=null;this.timelineCache=new Map();this.timelineView=null;this.timelineRecordingSnapshot=null;
     this.sortKey=this.defaultSort();this.direction=config.mode==='archive'?-1:1;this.page=0;
     this.tableScroll=null;this.viewScroll={x:0,y:0};this.viewAnchor=null;this.lastRowKey=null;
     this.grouped=this.mobile;this.folderKey=null;this.folderReturn=null;this.folderViews=new Map();this.skipScrollCapture=false;this.restoreGuideSearch=false;this.viewRestorePending=true;
@@ -664,7 +667,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
   }
   persistViewState(){
     if(!this.config||this.composite)return;
-    const value={timelineRows:this.timeline?this.timelineRows:null,timelineStart:this.timeline?this.timelineStart:null,query:this.query,scope:this.guideScope,channel:this.guideChannel,guideSeriesFilter:this.guideMode?this.guideSeriesFilter:null,guideAnchor:this.guideBrowse?this.guideAnchor:null,guideUntil:this.guideBrowse?this.guideUntil:null,searched:this.guideMode&&(this.guideSearched||this.restoreGuideSearch),sort:this.sortKey,direction:this.direction,page:this.page,scroll:this.viewScroll,
+    const value={timelineCount:this.timeline?this.timelineCount:null,timelineStart:this.timeline?this.timelineStart:null,query:this.query,scope:this.guideScope,channel:this.guideChannel,guideSeriesFilter:this.guideMode?this.guideSeriesFilter:null,guideAnchor:this.guideBrowse?this.guideAnchor:null,guideUntil:this.guideBrowse?this.guideUntil:null,searched:this.guideMode&&(this.guideSearched||this.restoreGuideSearch),sort:this.sortKey,direction:this.direction,page:this.page,scroll:this.viewScroll,
       anchor:this.viewAnchor,lastRowKey:this.lastRowKey,grouped:this.grouped,folderKey:this.folderKey,folderReturn:this.folderReturn,folderViews:[...this.folderViews.entries()].slice(-50)};
     this.writeSession(this.stateKey(),value);
     // Retain the legacy sort preference for older card versions, too.
@@ -673,7 +676,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
   restoreViewState(){
     const view=this.readSession(this.stateKey())||(!this.config.view_id?this.readSession(this.stateKey('default')):null)||{};
     if(this.timeline){
-      if(Number.isInteger(view.timelineRows)&&view.timelineRows>=3&&view.timelineRows<=24)this.timelineRows=view.timelineRows;
+      if(Number.isInteger(view.timelineCount)&&view.timelineCount>=TIMELINE_BATCH&&view.timelineCount<=1200&&view.timelineCount%TIMELINE_BATCH===0)this.timelineCount=view.timelineCount;
       const now=Math.floor(Date.now()/1000);if(Number.isInteger(view.timelineStart)&&view.timelineStart>=now-1800&&view.timelineStart<now+28*86400)this.timelineStart=view.timelineStart;
     }
     let sort=view;
@@ -811,7 +814,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
   buildDashboard(){
     const root=this.shadowRoot,style=this.element('style');
     style.textContent=TVMOSAIC_COLOURS+`
-      :host{display:block;color:var(--primary-text-color);font-family:var(--ha-font-family,inherit);min-width:0}
+      :host{display:block;color:var(--primary-text-color);font-family:var(--ha-font-family,inherit);min-width:0;max-width:100%}
       ha-card{padding:12px;box-sizing:border-box;min-width:0}
       h2{margin:0 0 12px;font-size:1.35rem}
       .tabs{display:grid;grid-template-columns:repeat(${this.mobile?4:5},minmax(0,1fr));gap:5px;margin-bottom:12px}
@@ -847,7 +850,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
       tabs.append(b);this.tabs.set(mode,b);
       const pane=this.element('div',undefined,'pane');pane.id='pane-'+mode;pane.hidden=true;pane.setAttribute('role','tabpanel');pane.setAttribute('aria-labelledby','tab-'+mode);
       const child=this.element(this.mobile?TVMOSAIC_MOBILE_TAG:TVMOSAIC_CARD_TAG);child.paneActive=false;child.style.minWidth='0';
-      child.setConfig({mode,cellspacing:this.cellspacing,dashboard_child:true,...(mode==='timeline'?{timeline_rows:this.config.timeline_rows}:{}),...(this.config.entry_id?{entry_id:this.config.entry_id}:{}),...(this.config.view_id?{view_id:this.config.view_id}:{}),...(this.config.player_entity?{player_entity:this.config.player_entity}:{})});
+      child.setConfig({mode,cellspacing:this.cellspacing,dashboard_child:true,...(this.config.entry_id?{entry_id:this.config.entry_id}:{}),...(this.config.view_id?{view_id:this.config.view_id}:{}),...(this.config.player_entity?{player_entity:this.config.player_entity}:{})});
       child.onMutation=()=>{for(const other of this.subcards)if(other!==child)other.needsRefresh=true};
       this.subcards.push(child);if(this._hass)child.hass=this._hass;pane.append(child);shell.append(pane);this.panes.set(mode,pane);
     }
@@ -1057,7 +1060,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
     if(this.validGuideTerm(title)&&(evidence||sibling(title)||this.rows.some(other=>other.id!==row.id&&other.start!==row.start&&this.guideTitleKey(other.title)===this.guideTitleKey(title))))return title;
     return null;
   }
-  canRecord(row){return this.allowed('record')&&!!(row.channel_id&&row.program_id&&row.start&&row.end>Date.now()/1000&&!row.locked&&!row.scheduled&&!row.series_recorded)}
+  canRecord(row){return this.allowed('record')&&!!(row.channel_id&&row.program_id&&row.start&&row.end>Date.now()/1000&&!row.locked&&!row.scheduled&&!row.series_recorded&&!(this.timeline&&this.timelineRecording(row)))}
   get live(){return this.config?.mode==='live'}
   get series(){return this.config?.mode==='series'}
   get archive() { return this.config?.mode === 'archive'; }
@@ -1069,7 +1072,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
   rowKey(row) { return this.unified ? this.kindOf(row)+':'+row.id : row.id; }
   status(row) {
     const kind=this.kindOf(row);
-    return kind==='epg'?(row.conflict?this.t('Konflikt'):row.series_cancelled?this.t('Storniert (Serie)'):row.series_recorded?this.t('Serie'):row.scheduled?this.t('Geplant'):row.start<=Date.now()/1000?'Live':this.t('Vorschau')):kind==='series'?this.seriesStatus(row.active):kind==='live'?this.t('Live-TV'):kind==='planned' ? (row.schedule_only?this.t('Geplant (Auftrag)'):this.t('Geplant')) : kind==='active' ? this.t('Läuft') :
+    return kind==='epg'?(this.timeline&&this.timelineRecording(row)?.operation==='stop'?this.t('Läuft'):row.conflict?this.t('Konflikt'):row.series_cancelled?this.t('Storniert (Serie)'):row.series_recorded?this.t('Serie'):row.scheduled?this.t('Geplant'):row.start<=Date.now()/1000?'Live':this.t('Vorschau')):kind==='series'?this.seriesStatus(row.active):kind==='live'?this.t('Live-TV'):kind==='planned' ? (row.schedule_only?this.t('Geplant (Auftrag)'):this.t('Geplant')) : kind==='active' ? this.t('Läuft') :
       ({1:this.t('Fehler'),2:this.t('Abgebrochen'),3:this.t('Aufgenommen')}[row.state]||this.t('Status unbekannt'));
   }
   filterStorageKey(location=this.viewLocation||'default') {
@@ -1115,6 +1118,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
   }
   async load(preserve = false, background = false, keepInfo = false) {
     if(this.busy||(this.infoOpen&&!keepInfo)||this.paneActive===false||(background&&!this.canAutoRefresh()))return;
+    if(this.timeline)return this.loadTimeline({force:true,keepInfo});
     if(this.guideMode&&!this.timeline&&!this.guideBrowse&&!this.guideQueryValid()){this.rows=[];this.guideSearched=false;this.restoreGuideSearch=false;if(!keepInfo)this.render();return false}
     const epoch=++this.loadEpoch, interaction=this.interactionSerial;this.guideLoadingMore=false;
     this.refreshing=background;
@@ -1125,13 +1129,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
     }
     let rows, flags={}, failure;
     try {
-      if(this.timeline){
-        const requested=this.timelineRequestedStart===undefined?this.timelineStart:this.timelineRequestedStart;
-        const result=await this.guide('timeline',Number.isInteger(requested)?{start:requested}:{});
-        if(!Array.isArray(result.channels)||!Array.isArray(result.rows)||!Number.isInteger(result.window_start)||!Number.isInteger(result.window_end)||result.window_end<=result.window_start)throw Error(this.t('Ungültige Programmübersicht.'));
-        rows=result.rows;flags={timelineChannels:result.channels,timelineStart:result.window_start,timelineEnd:result.window_end,
-          timelineNext:result.next_start,timelineRequestedStart:undefined,guideSearched:true};
-      }else if(this.guideMode){
+      if(this.guideMode){
         if(this.guideBrowse){
           const wantedUntil=preserve?this.guideUntil:null;
           let result=await this.guideWindow(this.guideAnchor),first=result.window_start,combined=new Map();
@@ -1185,7 +1183,6 @@ class TVMosaicRecordingsCard extends HTMLElement {
     if(background&&(interaction!==this.interactionSerial||!this.canAutoRefresh())){this.needsRefresh=true;return}
     this.busy=false;
     if(failure){
-      if(this.timeline)this.timelineRequestedStart=undefined;
       this.listError=!this.lastLoaded;
       const message=(this.lastLoaded?this.t('Aktualisierung fehlgeschlagen (letzter Stand bleibt sichtbar): '):this.t('Liste konnte nicht geladen werden: '))+this.t(failure.message||failure);
       if(!this.refreshError)this.beforeRefreshError={message:this.message,error:this.error};
@@ -1614,9 +1611,10 @@ class TVMosaicRecordingsCard extends HTMLElement {
   showInfo(row) {
     if(this.infoOpen || this.busy) return;
     this.markRow(row);this.infoOpen=true;
-    const config=this.config, sequence=()=>this.displayRows().filter(r=>!r.folderKey);
+    const config=this.config;let timelineSeries=null,timelineSeriesTitle=null;
+    const sequence=()=>this.timeline?(timelineSeries||this.rows).slice().sort((a,b)=>a.start-b.start||String(a.channel||'').localeCompare(String(b.channel||''))):this.displayRows().filter(r=>!r.folderKey);
     const originalKey=this.renderKey(row);
-    const navigate=this.guideMode&&!this.timeline&&sequence().some(r=>this.renderKey(r)===originalKey);
+    const navigate=this.guideMode&&sequence().some(r=>this.renderKey(r)===originalKey);
     let current=row, nextAction=null, closed=false, moved=false, dirty=false, moving=false, revision=0, thumbToken=null, currentActions=null;
     const requested=new Set();
     const dialog=this.element('dialog',undefined,'info-dialog');
@@ -1703,6 +1701,9 @@ class TVMosaicRecordingsCard extends HTMLElement {
             const oldIndex=currentIndex(),oldRows=sequence();
             const refreshed=await this.load(true,false,true);
             if(!active())return;
+            if(this.timeline&&timelineSeries){
+              try{const searched=await this.guide('search',{query:timelineSeriesTitle,scope:'title'});if(active()&&Array.isArray(searched.rows))timelineSeries=searched.rows.filter(r=>this.guideSeriesMatch(r,timelineSeriesTitle))}catch(e){/* recording was acknowledged; retain current list */}
+            }
             const rows=sequence(),updated=rows.find(r=>this.renderKey(r)===key);
             // Keep the same programme after recording. If it disappeared from
             // the refreshed EPG, select the closest remaining result.
@@ -1720,11 +1721,15 @@ class TVMosaicRecordingsCard extends HTMLElement {
       }
       if(navigate){
         const seriesTitle=this.guideSeriesCandidate(row);
-        if(seriesTitle&&this.guideTitleKey(seriesTitle)!==this.guideTitleKey(this.guideSeriesFilter)){
+        if(seriesTitle&&this.guideTitleKey(seriesTitle)!==this.guideTitleKey(this.timeline?timelineSeriesTitle:this.guideSeriesFilter)){
           const related=this.button(this.t('Alle Folgen suchen'),()=>findSeries(seriesTitle));
           related.className='info-series-search';related.title=this.t('EPG-Titelsuche: ')+seriesTitle;
           related.setAttribute('aria-label',this.t('Alle Folgen suchen: ')+seriesTitle);actions.append(related);
         }
+      }
+      if(this.timeline){
+        const match=this.timelineRecording(row);
+        if(match&&this.allowed(match.operation))transition(this.t(match.operation==='stop'?'Aufnahme stoppen':'Aufnahme stornieren'),()=>this.perform(match.operation,[match.row.id],match.row),true);
       }
       if(kind==='planned'&&this.isSelectable(row))transition(this.t('Aufnahme stornieren'),()=>this.perform('cancel',[row.id]),true);
       if(kind==='active'&&row.state===0&&this.allowed('stop'))transition(this.t('Aufnahme stoppen'),()=>this.perform('stop',[row.id]),true);
@@ -1743,15 +1748,16 @@ class TVMosaicRecordingsCard extends HTMLElement {
         if(!Array.isArray(result.rows))throw new Error(this.t('Ungültige EPG-Trefferliste.'));
         const rows=result.rows.filter(r=>this.guideSeriesMatch(r,seriesTitle));
         if(!rows.length){inform(this.t('Keine passenden Folgen gefunden. Bisherige Suche bleibt erhalten.'));return}
-        this.resetGuideResult();
+        if(this.timeline){timelineSeries=rows;timelineSeriesTitle=seriesTitle}
+        else{this.resetGuideResult();
         this.query=seriesTitle;this.guideScope='title';this.guideChannel='';this.guideSeriesFilter=seriesTitle;
         this.rows=rows;this.guideSearched=true;this.guideLimited=result.limited===true;this.guideFallback=result.fallback===true;
-        this.sortKey='start';this.direction=1;this.lastLoaded=new Date();
+        this.sortKey='start';this.direction=1;this.lastLoaded=new Date()}
         const sorted=sequence();
         current=sorted.find(r=>this.renderKey(r)===key)||
           sorted.find(r=>r.start>=origin.start)||sorted[0];
         moved=true;dirty=true;this.markRow(current);renderInfo(current);
-        inform(this.guideLimited?this.t('Serien-Titelsuche begrenzt; weitere Folgen können fehlen.'):'');
+        inform(result.limited?this.t('Serien-Titelsuche begrenzt; weitere Folgen können fehlen.'):'');
       }catch(e){
         if(active())inform(this.t('Folgensuche fehlgeschlagen: ')+this.t(e.message||e)+this.t('. Bisherige Suche bleibt erhalten.'));
       }finally{moving=false;if(active())updateNavigation()}
@@ -1789,7 +1795,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
       // visited programme on the correct page (or at its timeline position).
       if(moved||dirty||nextAction)Promise.resolve().then(()=>{
         if(!this.isConnected||this.infoOpen||this.busy||this.config!==config)return;
-        if(moved||dirty){
+        if((moved||dirty)&&!this.timeline){
           const key=this.renderKey(current),rows=this.displayRows(),index=rows.findIndex(r=>this.renderKey(r)===key);
           if(moved&&index>=0){this.skipScrollCapture=true;this.viewRestorePending=false;this.viewAnchor={key,offset:0};this.viewScroll.y=0;this.page=this.guideBrowse?0:Math.floor(index/this.pageLimit())}
           this.render();this.persistViewState();
@@ -2505,13 +2511,14 @@ class TVMosaicRecordingsCard extends HTMLElement {
       this.showDialog(dialog,safeButton);
     });
   }
-  async perform(operation, ids) {
+  async perform(operation, ids, expectedRow=null) {
     if (this.busy || !this.allowed(operation) || !ids.length || ids.length>100) return;
     this.busy=true; this.message=''; this.error=false;this.refreshError=false;this.beforeRefreshError=null; this.render();
     const verb={cancel:this.t('Aufnahmetermine stornieren'),delete:this.t('Aufnahmen unwiderruflich löschen'),stop:this.t('Laufende Aufnahme abbrechen')}[operation];
     let completed=false;
     try {
       const prepared=await this.call('prepare',operation,{ids});
+      if(expectedRow&&(!Array.isArray(prepared.rows)||prepared.rows.length!==1||!['id','channel','title','start'].every(k=>prepared.rows[0][k]===expectedRow[k])))throw new Error(this.t('Aufnahme nicht mehr eindeutig zugeordnet. Bitte aktualisieren.'));
       if ((await this.ask(this.t('Bestätigung 1 von 2: ')+verb,prepared.rows,this.t('Weiter')))!==1) return;
       const confirmed=await this.call('confirm',operation,{token:prepared.token});
       const label={delete:this.t('Löschen'),stop:this.t('Stoppen'),cancel:this.t('Stornieren')}[operation];
@@ -2690,11 +2697,12 @@ class TVMosaicRecordingsCard extends HTMLElement {
   }
   render() {
     if (!this.config||this.composite) return;
+    if(this.timeline&&this.timelineView?.locale===this.locale){this.updateTimelineView();return}
     this.captureScroll();this.tableScroll=null;this.lastLoadedLabel=null;this.serverHeaderElement=null;
     const root=this.shadowRoot; root.replaceChildren();
     const style=this.element('style');
     style.textContent=TVMOSAIC_COLOURS+`
-      :host{display:block;color:var(--primary-text-color);font-family:var(--ha-font-family,inherit);min-width:0}
+      :host{display:block;color:var(--primary-text-color);font-family:var(--ha-font-family,inherit);min-width:0;max-width:100%}
       ha-card{padding:16px;box-sizing:border-box;min-width:0} ${this.config.dashboard_child?'ha-card{padding:0;border:0;box-shadow:none;background:transparent}':''} h2{margin:0 0 12px;font-size:1.35rem;font-weight:600}
       .toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0}
       .search-control{display:inline-flex;align-items:center;gap:3px;max-width:100%}.search-control input{min-width:0;width:min(42vw,230px)}
@@ -2717,17 +2725,17 @@ class TVMosaicRecordingsCard extends HTMLElement {
       .danger{color:var(--error-color,#b3261e);border-color:var(--error-color,#b3261e)}
       .server-info{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;font-size:.72rem;color:var(--secondary-text-color);line-height:1.2;margin:-7px 0 8px}
       .storage-mini{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;font-weight:600}
-      .timeline-scroll{overflow:auto;position:relative;max-width:100%;border:1px solid var(--divider-color,#aaa);border-radius:8px;overscroll-behavior:contain}
-      .timeline-grid{width:max-content;min-width:100%;--timeline-label:150px;--timeline-row:48px}
+      .timeline-scroll{overflow-x:hidden;overflow-y:auto;position:relative;width:100%;max-width:100%;min-width:0;box-sizing:border-box;border:1px solid var(--divider-color,#aaa);border-radius:8px;overscroll-behavior:contain}
+      .timeline-grid{width:100%;max-width:100%;min-width:0;--timeline-label:clamp(72px,22%,150px);--timeline-row:48px}
       .timeline-row{display:flex;height:var(--timeline-row);border-bottom:1px solid var(--divider-color,#aaa);box-sizing:border-box}
       .timeline-head{position:sticky;top:0;z-index:4;height:34px;background:var(--card-background-color,#fff)}
       .timeline-channel{position:sticky;left:0;z-index:2;width:var(--timeline-label);flex:0 0 var(--timeline-label);box-sizing:border-box;display:flex;align-items:center;padding:0 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:var(--card-background-color,#fff);border-inline-end:1px solid var(--divider-color,#aaa);font-weight:600}
       .timeline-head .timeline-channel{z-index:5}
-      .timeline-track{position:relative;flex:none;height:100%;background:repeating-linear-gradient(to right,transparent 0,transparent 99px,var(--divider-color,#ddd) 99px,var(--divider-color,#ddd) 100px)}
-      .timeline-time{position:absolute;top:8px;font-size:.81rem;padding-left:4px;white-space:nowrap;font-variant-numeric:tabular-nums}
+      .timeline-track{position:relative;flex:1 1 0;min-width:0;overflow:hidden;height:100%;background:repeating-linear-gradient(to right,transparent 0,transparent calc(100% / 6 - 1px),var(--divider-color,#ddd) calc(100% / 6 - 1px),var(--divider-color,#ddd) calc(100% / 6))}
+      .timeline-time{position:absolute;top:8px;font-size:clamp(.65rem,1.4vw,.81rem);padding-left:2px;max-width:16.66%;overflow:hidden;white-space:nowrap;font-variant-numeric:tabular-nums}
       button.timeline-program{position:absolute;top:3px;height:calc(100% - 6px);min-width:0;box-sizing:border-box;display:flex;flex-direction:column;justify-content:center;align-items:flex-start;overflow:hidden;padding:3px 6px;border:0;border-left:3px solid var(--genre);border-radius:4px;color:var(--primary-text-color);background:var(--card-background-color,#fff);background:color-mix(in srgb,var(--genre) 22%,var(--card-background-color,#fff));text-align:start;font-size:.86rem}
       .timeline-program span,.timeline-program strong{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-      .timeline-program span{font-size:.72rem}.timeline-now{position:absolute;top:0;bottom:0;width:2px;background:var(--error-color,#d32f2f);pointer-events:none;z-index:3}
+      .timeline-program span{font-size:.72rem}.timeline-rec-dot{color:#dc2626;font-weight:900}.timeline-more{display:flex;justify-content:center;margin:6px 0}.timeline-more[hidden],.timeline-scroll[hidden]{display:none}.timeline-title{display:flex;align-items:center;gap:3px;max-width:100%;min-width:0}.timeline-title strong{min-width:0}.timeline-now{position:absolute;top:0;bottom:0;width:2px;background:var(--error-color,#d32f2f);pointer-events:none;z-index:3}
       .timeline-empty{position:absolute;left:8px;top:14px;color:var(--secondary-text-color);font-size:.8rem}
       .timeline-legend{display:flex;gap:6px 12px;flex-wrap:wrap;margin:5px 0 9px;font-size:.79rem}
       .timeline-legend span{display:inline-flex;gap:5px;align-items:center}.timeline-legend i{width:10px;height:10px;border-radius:2px}
@@ -2912,7 +2920,7 @@ class TVMosaicRecordingsCard extends HTMLElement {
     `;root.append(style);
     const card=this.element('ha-card'); root.append(card);
     if(!this.config.dashboard_child)card.append(this.element('h2',this.config.title||(this.timeline?this.t('TV Mosaic – Programmübersicht'):this.guideMode?this.t('TV Mosaic – EPG-Suche'):this.series?this.t('TV Mosaic – Serienaufnahmen'):this.live?this.t('TV Mosaic – Live-TV'):this.unified?this.t('TV Mosaic – Aufnahmen & Live-TV'):this.active?this.t('TV Mosaic – Laufende Aufnahmen'):this.archive?this.t('TV Mosaic – Gespeicherte Aufnahmen'):this.t('TV Mosaic – Geplante Aufnahmen'))));
-    if(!this.guideMode||this.serverInfo){this.serverHeaderElement=this.serverHeader();card.append(this.serverHeaderElement)}
+    if(!this.guideMode||this.serverInfo||this.timeline){this.serverHeaderElement=this.serverHeader();card.append(this.serverHeaderElement)}
     if(!this.mobile||!this.config.dashboard_child)card.append(this.element('p',this.t('Experimenteller Konzeptnachweis · Keine Garantie für Fehlerfreiheit · Nutzung auf eigenes Risiko. Wichtige Aufnahmen vorher sichern.'),'notice'));
     if(this.timeline){this.renderTimeline(card);return}
     if(this.unified){
@@ -3032,55 +3040,151 @@ class TVMosaicRecordingsCard extends HTMLElement {
     for(const [key,re] of rules)if(re.test(title)||re.test(description.match(/^[^.!?\n]{0,80}(?=[:.\n])/u)?.[0]||''))return key;
     return 'unknown';
   }
+  timelineRecording(row){
+    const snapshot=this.timelineRecordingSnapshot;
+    if(!snapshot||!this.timelineAllChannels||row.locked||
+      this.timelineAllChannels.filter(c=>c.name===row.channel).length!==1||
+      !this.timelineAllChannels.some(c=>c.id===row.channel_id&&c.name===row.channel)||
+      this.rows.filter(r=>r.channel_id===row.channel_id&&r.title===row.title&&r.start===row.start).length>1)return null;
+    const matches=snapshot.rows.filter(item=>item.row.channel===row.channel&&item.row.title===row.title&&item.row.start===row.start);
+    if(matches.length!==1)return null;
+    const match=matches[0];
+    if(match.operation==='cancel'&&(!match.row.can_cancel||match.row.schedule_only||(match.row.recording_start??match.row.start)<=Date.now()/1000))return null;
+    return match;
+  }
+  async loadTimeline({start=this.timelineStart,count=this.timelineCount,force=false,keepInfo=false}={}){
+    if(this.busy||this.infoOpen&&!keepInfo||this.paneActive===false||!this._hass)return false;
+    const epoch=++this.loadEpoch,now=Math.floor(Date.now()/1000),earliest=Math.floor(now/1800)*1800,horizon=now+28*86400;
+    const wanted=Math.max(earliest,Math.min(Number.isInteger(start)?start:earliest,horizon-1)),end=Math.min(wanted+TIMELINE_VIEW,horizon);
+    const pos=this.captureScroll();this.busy=true;this.render();
+    try{
+      // Explicit refresh and mutations invalidate all cached blocks, including
+      // those outside the current viewport. Normal paging reuses them.
+      if(force){this.timelineCache.clear();this.timelineRecordingSnapshot=null}
+      let channels=this.timelineAllChannels;
+      if(!channels||force){
+        const result=await this.guide('channels');
+        if(!Array.isArray(result.channels)||result.channels.some(c=>typeof c.id!=='string'||typeof c.name!=='string')||new Set(result.channels.map(c=>c.id)).size!==result.channels.length)throw Error(this.t('Ungültige Programmübersicht.'));
+        channels=result.channels;
+      }
+      if(epoch!==this.loadEpoch)return false;
+      const visible=channels.slice(0,count),combined=new Map();
+      for(let offset=0;offset<visible.length;offset+=TIMELINE_BATCH){
+        const channel_ids=visible.slice(offset,offset+TIMELINE_BATCH).map(c=>c.id),ids=new Set(channel_ids);
+        for(let block=Math.floor(wanted/TIMELINE_BLOCK)*TIMELINE_BLOCK;block<end;block+=TIMELINE_BLOCK){
+          const key=JSON.stringify([block,channel_ids]);let cached=this.timelineCache.get(key);
+          if(!cached||Date.now()-cached.at> TIMELINE_CACHE_MS||cached.end<Math.min(end,block+TIMELINE_BLOCK)){
+            const result=await this.guide('timeline',{start:block,channel_ids});
+            if(epoch!==this.loadEpoch)return false;
+            if(!Array.isArray(result.rows)||!Array.isArray(result.channels)||result.window_start!==block||!Number.isInteger(result.window_end)||result.window_end<Math.min(end,block+TIMELINE_BLOCK)-2||result.window_end>block+TIMELINE_BLOCK)throw Error(this.t('Ungültige Programmübersicht.'));
+            cached={at:Date.now(),end:result.window_end,rows:result.rows.filter(r=>ids.has(r.channel_id))};
+            this.timelineCache.set(key,cached);
+            while(this.timelineCache.size>TIMELINE_CACHE_MAX)this.timelineCache.delete(this.timelineCache.keys().next().value);
+          }
+          for(const row of cached.rows)if(row.start<end&&row.end>wanted)combined.set(row.id,row);
+        }
+      }
+      // Only real server timer/object IDs may be used for cancellation/stop.
+      // The active/archive list is read once per snapshot, never per channel.
+      // A failure leaves EPG available and destructive actions unavailable.
+      if(!this.timelineRecordingSnapshot||Date.now()-this.timelineRecordingSnapshot.at>120000){
+        const result=await Promise.allSettled(['cancel','stop'].map(async operation=>{
+          const reply=await this.call('list',operation);
+          if(!Array.isArray(reply.rows))throw Error('Invalid recording list');
+          return reply.rows.filter(r=>operation==='cancel'||r.state===0).map(row=>({operation,row}));
+        }));
+        if(epoch!==this.loadEpoch)return false;
+        this.timelineRecordingSnapshot={at:Date.now(),rows:result.flatMap(r=>r.status==='fulfilled'?r.value:[])};
+      }
+      this.timelineAllChannels=channels;this.timelineChannels=visible;this.timelineCount=Math.max(TIMELINE_BATCH,count);
+      this.timelineStart=wanted;this.timelineEnd=end;this.rows=[...combined.values()];
+      this.guideSearched=true;this.lastLoaded=new Date();this.listError=false;this.needsRefresh=false;
+      if(this.refreshError){this.message=this.beforeRefreshError?.message||'';this.error=!!this.beforeRefreshError?.error;this.refreshError=false;this.beforeRefreshError=null}
+      this.viewScroll={x:0,y:pos.y};this.viewAnchor=null;
+      return true;
+    }catch(e){
+      if(epoch===this.loadEpoch){
+        if(!this.refreshError)this.beforeRefreshError={message:this.message,error:this.error};
+        this.message=[this.beforeRefreshError?.message,this.t('Liste konnte nicht geladen werden: ')+this.t(e.message||e)].filter(Boolean).join('\n');this.error=true;this.refreshError=true;
+      }
+      return false;
+    }finally{
+      if(epoch===this.loadEpoch){this.busy=false;this.render();this.restoreScroll({x:0,y:pos.y});this.viewRestorePending=false;this.persistViewState()}
+    }
+  }
   renderTimeline(card){
-    this.tableScroll=null;
-    if(this.message)card.append(this.element('div',this.message,'message'+(this.error?' error':'')));
-    const toolbar=this.element('div',undefined,'toolbar'),now=Math.floor(Date.now()/1000),earliest=Math.floor(now/1800)*1800;
-    const start=this.timelineStart??earliest,end=this.timelineEnd??start+21600;
-    const jump=ts=>{
-      this.captureScroll();this.viewScroll.x=0;this.viewAnchor=null;this.skipScrollCapture=true;
-      this.timelineRequestedStart=ts;this.load(true);
-    };
-    toolbar.append(this.button(this.t('‹ 6 Std.'),()=>jump(Math.max(earliest,start-21600)),this.busy||start<=earliest),
-      this.button(this.t('Jetzt'),()=>jump(null),this.busy),this.button(this.t('6 Std. ›'),()=>jump(this.timelineNext),this.busy||!Number.isInteger(this.timelineNext)));
-    const day=this.element('input');day.type='date';day.value=this.guideDateKey(Math.max(start,now));day.min=this.guideDateKey(now);day.max=this.guideDateKey(now+27*86400);day.disabled=this.busy;
-    day.setAttribute('aria-label',this.t('Programmübersicht Datum'));day.addEventListener('change',()=>{const t=this.guideDateStart(day.value);if(Number.isInteger(t)&&day.value>=day.min&&day.value<=day.max)jump(Math.max(earliest,t))});
-    const rows=this.element('select');rows.setAttribute('aria-label',this.t('Sichtbare Senderzeilen'));for(let n=3;n<=24;n++){const opt=this.element('option',n+this.t(' Zeilen'));opt.value=String(n);rows.append(opt)}rows.value=String(this.timelineRows);rows.disabled=this.busy;
-    rows.addEventListener('change',()=>{this.captureScroll();this.timelineRows=Number(rows.value);this.render();this.persistViewState()});
-    toolbar.append(day,rows,this.button(this.t('Aktualisieren'),()=>this.load(true),this.busy));
-    if(this.allowed('play'))toolbar.append(this.button(this.t('Externe Streams'),()=>this.showExternalControls(),this.busy));
-    card.append(toolbar);
+    const toolbar=this.element('div',undefined,'toolbar'),status=this.element('div',undefined,'message');
+    const jump=start=>this.loadTimeline({start});
+    const back=this.button(this.t('‹ 6 Std.'),()=>jump((this.timelineStart??0)-TIMELINE_VIEW));
+    const now=this.button(this.t('Jetzt'),()=>jump(null));
+    const forward=this.button(this.t('6 Std. ›'),()=>jump((this.timelineStart??0)+TIMELINE_VIEW));
+    const day=this.element('input');day.type='date';day.setAttribute('aria-label',this.t('Programmübersicht Datum'));
+    day.addEventListener('change',()=>{const t=this.guideDateStart(day.value);if(Number.isInteger(t)&&day.value>=day.min&&day.value<=day.max)jump(t)});
+    const refresh=this.button(this.t('Aktualisieren'),()=>this.loadTimeline({force:true})),external=this.button(this.t('Externe Streams'),()=>this.showExternalControls());
+    toolbar.append(back,now,forward,day,refresh,external);
     const legend=this.element('div',undefined,'timeline-legend');
     for(const [key,label,color] of TVMOSAIC_GENRES){const item=this.element('span'),chip=this.element('i');chip.style.background=color;item.append(chip,this.element('span',this.t(label)));legend.append(item)}
-    card.append(legend);
-    if(this.busy||!this.guideSearched){card.append(this.element('div',this.busy?this.t('Programmübersicht wird geladen …'):this.t('Keine Programmübersicht geladen.'),'muted'));return}
-    const scroll=this.element('div',undefined,'timeline-scroll'),grid=this.element('div',undefined,'timeline-grid');
-    scroll.style.maxHeight=(34+48*this.timelineRows+2)+'px';const px=seconds=>seconds/18;
-    const width=px(end-start),nowX=now>=start&&now<end?px(now-start):null;
-    const track=()=>{const el=this.element('div',undefined,'timeline-track');el.style.width=width+'px';return el};
-    const marker=el=>{if(nowX!=null){const line=this.element('div',undefined,'timeline-now');line.style.left=nowX+'px';el.append(line)}};
-    const header=this.element('div',undefined,'timeline-row timeline-head'),axis=track();header.append(this.element('div',this.t('Sender'),'timeline-channel'),axis);
-    for(let t=start;t<end;t+=1800){const tick=this.element('div',this.date(t,true),'timeline-time');tick.style.left=px(t-start)+'px';axis.append(tick)}marker(axis);grid.append(header);
+    const recLegend=this.element('span');recLegend.append(this.element('span','● REC','timeline-rec-dot'),this.element('span',this.t('Aufnahme geplant oder läuft')));legend.append(recLegend);
+    const more=()=>{const wrap=this.element('div',undefined,'timeline-more'),button=this.button(this.t('Weitere 12 Sender laden'),()=>this.loadTimeline({count:this.timelineCount+TIMELINE_BATCH}));wrap.append(button);return {wrap,button}};
+    const top=more(),bottom=more(),scroll=this.element('div',undefined,'timeline-scroll'),grid=this.element('div',undefined,'timeline-grid');
+    scroll.style.maxHeight=(34+48*TIMELINE_BATCH+2)+'px';const axis=this.element('div',undefined,'timeline-track');
+    const header=this.element('div',undefined,'timeline-row timeline-head');header.append(this.element('div',this.t('Sender'),'timeline-channel'),axis);grid.append(header);scroll.append(grid);
+    card.append(toolbar,legend,status,top.wrap,scroll,bottom.wrap,this.element('div',this.t('Karte v')+TVMOSAIC_CARD_VERSION,'muted'));
+    this.timelineView={locale:this.locale,back,now,forward,day,refresh,external,status,top,bottom,scroll,grid,axis,lanes:new Map(),axisKey:null};
+    this.tableScroll=scroll;scroll.addEventListener('scroll',()=>this.onScroll(scroll),{passive:true});
+    this.updateTimelineView();this.restoreScroll();this.skipScrollCapture=false;
+  }
+  updateTimelineView(){
+    const v=this.timelineView;if(!v)return;
+    const now=Math.floor(Date.now()/1000),earliest=Math.floor(now/1800)*1800,start=this.timelineStart??earliest,end=this.timelineEnd??start+TIMELINE_VIEW;
+    const busy=this.busy,ready=this.guideSearched,percent=seconds=>100*seconds/(end-start);
+    if(this.serverHeaderElement){const key=JSON.stringify(this.serverInfo);if(key!==v.serverKey){this.serverHeaderElement.replaceChildren(...Array.from(this.serverHeader().children));v.serverKey=key}}
+    v.back.disabled=busy||!ready||start<=earliest;v.forward.disabled=busy||!ready||end>=now+28*86400;
+    v.now.disabled=v.day.disabled=v.refresh.disabled=v.external.disabled=busy;v.external.hidden=!this.allowed('play');
+    v.day.value=this.guideDateKey(Math.max(start,now));v.day.min=this.guideDateKey(now);v.day.max=this.guideDateKey(now+27*86400);
+    v.status.className=this.error?'message error':'muted';v.status.textContent=busy?this.t('Programmübersicht wird geladen …'):this.message||(!ready?this.t('Keine Programmübersicht geladen.'):'');v.status.hidden=!v.status.textContent;v.status.setAttribute('role','status');
+    const hasMore=!!this.timelineAllChannels&&this.timelineChannels.length<this.timelineAllChannels.length;
+    for(const item of [v.top,v.bottom]){item.wrap.hidden=!ready||!hasMore;item.button.disabled=busy||!hasMore}
+    v.scroll.hidden=!ready;
+    if(!ready)return;
+    const axisKey=start+':'+end,marker=el=>{if(now>=start&&now<end){const line=this.element('div',undefined,'timeline-now');line.style.left=percent(now-start)+'%';el.append(line)}};
+    if(v.axisKey!==axisKey){
+      v.axis.replaceChildren();for(let t=start;t<end;t+=3600){const tick=this.element('div',this.date(t,true),'timeline-time');tick.style.left=percent(t-start)+'%';v.axis.append(tick)}marker(v.axis);v.axisKey=axisKey;
+    }
+    const ids=new Set(this.timelineChannels.map(c=>c.id));
+    for(const [id,entry] of v.lanes)if(!ids.has(id)){entry.line.remove();v.lanes.delete(id)}
+    // A changed channel order on explicit refresh is reconciled; ordinary
+    // paging only appends nodes, retaining all previously visible channels.
+    if([...v.lanes.keys()].some((id,i)=>this.timelineChannels[i]?.id!==id)){
+      for(const entry of v.lanes.values())entry.line.remove();v.lanes.clear();
+    }
     const byChannel=new Map();
     for(const row of this.rows){if(!byChannel.has(row.channel_id))byChannel.set(row.channel_id,[]);byChannel.get(row.channel_id).push(row)}
     for(const channel of this.timelineChannels){
-      const line=this.element('div',undefined,'timeline-row'),label=this.element('div',(Number.isFinite(channel.number)?channel.number+' · ':'')+channel.name,'timeline-channel'),lane=track();
-      label.title=channel.name;line.append(label,lane);
-      const programmes=byChannel.get(channel.id)||[];
-      if(!programmes.length)lane.append(this.element('span',this.t('Keine Programmdaten'),'timeline-empty'));
-      for(const row of programmes.sort((a,b)=>a.start-b.start)){
-        const from=Math.max(start,row.start),to=Math.min(end,row.end);if(!(to>from))continue;
-        const key=this.timelineGenre(row),[,name,color]=TVMOSAIC_GENRES.find(g=>g[0]===key),button=this.button('',()=>this.showInfo(row),this.busy);
-        button.className='timeline-program';button.style.setProperty?.('--genre',color);button.style.borderLeftColor=color;
-        button.style.left=px(from-start)+'px';button.style.width=Math.max(1,px(to-from)-2)+'px';
-        const clock=this.date(row.start,true)+' – '+this.date(row.end,true),rec=row.conflict?'⚠ ':row.scheduled||row.series_recorded?'● REC ':'';
-        button.title=rec+row.title+' · '+clock+' · '+this.t(name);button.setAttribute('aria-label',button.title);
-        button.append(this.element('strong',rec+row.title),this.element('span',clock));lane.append(button);
+      let entry=v.lanes.get(channel.id);
+      if(!entry){
+        const line=this.element('div',undefined,'timeline-row'),label=this.element('div',undefined,'timeline-channel'),lane=this.element('div',undefined,'timeline-track');line.append(label,lane);v.grid.append(line);entry={line,label,lane,key:null};v.lanes.set(channel.id,entry);
       }
-      marker(lane);grid.append(line);
+      entry.label.textContent=(Number.isFinite(channel.number)?channel.number+' · ':'')+channel.name;entry.label.title=channel.name;
+      const programmes=(byChannel.get(channel.id)||[]).sort((a,b)=>a.start-b.start);
+      const key=axisKey+JSON.stringify(programmes.map(r=>[r,this.timelineRecording(r)?.operation]));
+      if(entry.key===key)continue;
+      entry.key=key;entry.lane.replaceChildren();
+      if(!programmes.length)entry.lane.append(this.element('span',this.t('Keine Programmdaten'),'timeline-empty'));
+      for(const row of programmes){
+        const from=Math.max(start,row.start),to=Math.min(end,row.end);if(!(to>from))continue;
+        const [,name,color]=TVMOSAIC_GENRES.find(g=>g[0]===this.timelineGenre(row)),button=this.button('',()=>this.showInfo(row));
+        button.className='timeline-program';button.style.setProperty?.('--genre',color);button.style.borderLeftColor=color;
+        button.style.left=percent(from-start)+'%';button.style.width='calc('+percent(to-from)+'% - 1px)';
+        const clock=this.date(row.start,true)+' – '+this.date(row.end,true),rec=!!this.timelineRecording(row)||(!row.series_cancelled&&(row.scheduled||row.series_recorded));
+        const title=this.element('div',undefined,'timeline-title');
+        if(rec)title.append(this.element('span','● REC','timeline-rec-dot'));if(row.conflict)title.append(this.element('span','⚠'));
+        title.append(this.element('strong',row.title));button.append(title,this.element('span',clock));
+        button.title=(rec?'REC · ':'')+(row.conflict?'⚠ ':'')+row.title+' · '+clock+' · '+this.t(name);button.setAttribute('aria-label',button.title);
+        entry.lane.append(button);
+      }
+      marker(entry.lane);
     }
-    scroll.append(grid);card.append(scroll,this.element('div',this.t('Karte v')+TVMOSAIC_CARD_VERSION,'muted'));
-    this.tableScroll=scroll;scroll.addEventListener('scroll',()=>this.onScroll(scroll),{passive:true});this.restoreScroll();this.skipScrollCapture=false;this.persistViewState();
   }
   desktopRow(r,cols=this.columns()){
       if(r.folderKey){
@@ -3224,7 +3328,6 @@ class TVMosaicCardEditor extends HTMLElement {
       mode.value=this.config.mode??'dashboard';mode.addEventListener('change',()=>this.update('mode',mode.value));field(label('Ansicht','View'),mode);
       const number=(key,min,max,defaultValue,title)=>{const input=tvmNode('input');input.type='number';input.min=String(min);input.max=String(max);input.step='1';input.value=String(this.config[key]??defaultValue);input.addEventListener('change',()=>{let value=Number(input.value);if(Number.isInteger(value)&&value>=min&&value<=max)this.update(key,value)});field(title,input)};
       number('cellspacing',0,32,2,label('Zeilenabstand (px)','Row spacing (px)'));
-      if(!mobile)number('timeline_rows',3,24,8,label('Sichtbare Senderzeilen','Visible channel rows'));
       text('player_entity',label('Media-Player-Entität (optional)','Media player entity (optional)'));
     }
     this.shadowRoot.replaceChildren(style,root);

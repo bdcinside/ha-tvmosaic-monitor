@@ -283,6 +283,7 @@ async def websocket_series(hass, connection, msg):
     vol.Optional("entry_id"): str,
     vol.Optional("query"): vol.All(str, vol.Length(min=3, max=128)),
     vol.Optional("scope"): vol.In(("title", "description", "all")),
+    vol.Optional("channel_ids"): vol.All([vol.All(str, vol.Length(min=1, max=512))], vol.Length(min=1, max=12)),
     vol.Optional("channel_id"): vol.All(str, vol.Length(min=1, max=512)),
     vol.Optional("program_id"): vol.All(str, vol.Length(min=1, max=512)),
     vol.Optional("start"): vol.All(int, vol.Range(min=1, max=4102444800)),
@@ -315,7 +316,7 @@ async def websocket_guide(hass, connection, msg):
             result.update(rows=rows, window_start=start, window_end=end, next_start=next_start,
                           server=server_header(coordinator))
         elif action == "timeline":
-            channels, rows, start, end, next_start = await guide.timeline(msg.get("start"))
+            channels, rows, start, end, next_start = await guide.timeline(msg.get("start"), msg["channel_ids"]) if "channel_ids" in msg else await guide.timeline(msg.get("start"))
             result.update(channels=channels, rows=rows, window_start=start, window_end=end, next_start=next_start,
                           server=server_header(coordinator))
         elif action == "search":
@@ -423,6 +424,7 @@ async def async_setup_management(hass):
         StaticPathConfig(f"/{DOMAIN}/recordings-card-0.8.15.js", str(Path(__file__).parent / "recordings-card.js"), False),
         StaticPathConfig(f"/{DOMAIN}/recordings-card-1.0.0-rc.1.js", str(Path(__file__).parent / "recordings-card.js"), False),
         StaticPathConfig(f"/{DOMAIN}/recordings-card-1.0.0-rc.2.js", str(Path(__file__).parent / "recordings-card.js"), False),
+        StaticPathConfig(f"/{DOMAIN}/recordings-card-1.0.0-rc.3.js", str(Path(__file__).parent / "recordings-card.js"), False),
         StaticPathConfig(f"/{DOMAIN}/hls-light-1.6.13.js", str(Path(__file__).parent / "vendor" / "hls-light-1.6.13.js"), True),
         StaticPathConfig(f"/{DOMAIN}/mpegts-1.8.2.js", str(Path(__file__).parent / "vendor" / "mpegts-1.8.2.js"), True),
     ])

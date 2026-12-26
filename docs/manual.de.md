@@ -23,13 +23,13 @@ grid_options:
   columns: full
 ```
 
-Weitere Modi: `unified`, `live`, `series`, `epg`, `timeline` (Desktop), `planned`, `active`, `archive`, `both`, `all`. In der Programmübersicht sind standardmäßig acht Senderzeilen sichtbar (`timeline_rows`: 3–24). Mobil die mobile Karte wählen.
+Weitere Modi: `unified`, `live`, `series`, `epg`, `timeline` (Desktop), `planned`, `active`, `archive`, `both`, `all`. Die Desktop-Programmübersicht beginnt mit 12 Sendern; über die Schaltflächen oberhalb und unterhalb lassen sich jeweils 12 weitere ergänzen. Die alte Einstellung `timeline_rows` kann entfernt werden (sie wird ignoriert). Mobil die mobile Karte wählen.
 
 ## Aufnahmen und EPG
 
 - Geplante, laufende und gespeicherte Aufnahmen einzeln einblenden; nach Spalten sortieren und nach Titel, Sender oder Jahr suchen. Gespeicherte Serien lassen sich gruppieren.
 - Sendungsinformationen öffnen. Vorherige/Nächste Sendung navigiert durch die aktuellen EPG-Treffer. **Alle Folgen suchen** ist ein Titelabgleich, keine eindeutige Serien-ID.
-- EPG-Suche: Bei allen Sendern mindestens drei Buchstaben/Ziffern eingeben; beim ausgewählten Sender kann das Programm direkt durchgesehen werden. Suchbereich: Titel, Beschreibung oder beides. Desktop-Programmübersicht: sechs Stunden je Zeitfenster.
+- EPG-Suche: Bei allen Sendern mindestens drei Buchstaben/Ziffern eingeben; beim ausgewählten Sender kann das Programm direkt durchgesehen werden. Suchbereich: Titel, Beschreibung oder beides. Die Desktop-Programmübersicht zeigt sechs Stunden innerhalb der Kartenbreite, ohne horizontalen Scrollbalken. Mit Pfeilen, Jetzt oder Datum navigieren. Pro Sendergruppe werden 12-Stunden-Blöcke geladen und bis zu zehn Minuten im Arbeitsspeicher zwischengespeichert. Geladene Sender und vertikale Scrollposition bleiben erhalten. Aktualisieren leert den Cache. Ein roter REC-Punkt kennzeichnet eine geplante oder erkannte laufende Aufnahme. Klick auf eine Sendung öffnet Informationen, Aufnahme und bei erkennbarer Serie **Alle Folgen suchen**. Stornieren/Stoppen erscheint nur bei eindeutig passender Server-Aufnahme (Sender, Titel und Start); Berechtigungen und zwei Bestätigungen bleiben Pflicht. Bei fehlender oder mehrdeutiger Zuordnung die Aufnahmeliste nutzen. Die mobile EPG-Ansicht bleibt unverändert.
 - Aufnahmedialog: Vorlauf standardmäßig 3, Nachlauf 5 Minuten. Einzel- oder Serienaufnahme je nach Verfügbarkeit wählen. API-Bestätigung bedeutet nicht automatisch eine erfolgreiche Aufnahme.
 - Stornieren, Stoppen und Löschen benötigen separate Berechtigungen und zwei Bestätigungen. Betroffene Aufnahmen genau kontrollieren. Löschen ist nicht rückgängig zu machen; zuerst mit entbehrlichen Aufnahmen testen.
 

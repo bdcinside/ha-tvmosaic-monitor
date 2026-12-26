@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.0-rc.3 – desktop programme guide
+
+- Fit the six-hour timeline within the dashboard width, without horizontal scrolling. Navigate with arrows, Now or a date.
+- Fetch and cache bounded 12-hour blocks for groups of 12 TV channels. Start with 12 channels, append further groups from either end of the grid; preserve existing nodes, scroll position and current time.
+- Red REC marker for scheduled/observed active recordings; series episode search in the programme information dialog.
+- Cancel/stop only with a unique matching server recording and existing permissions and two-stage confirmation. No deletion from the guide.
+- Mobile EPG unchanged; automatic resource migration, bilingual help and all RC 2 fixes retained.
+
 ## 1.0.0-rc.2 – card picker hotfix
 
 - Preserve the original Home Assistant custom card registry array reference; migrate our legacy entries in place. All four cards can be discovered after a frontend reload.

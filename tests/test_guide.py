@@ -156,6 +156,22 @@ class GuideTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(api.APIError):
             await self.guide.timeline(NOW+29*86400)
 
+    async def test_timeline_twelve_hour_channel_batches_and_validation(self):
+        block = NOW // guide.GUIDE_TIMELINE_BLOCK * guide.GUIDE_TIMELINE_BLOCK
+        self.client.epg = grouped(("C1", [program()]), ("C2", [program()]), ("R", [program()]))
+        names, rows, start, end, cursor = await self.guide.timeline(block, ["C1"])
+        self.assertEqual((start, end, cursor), (block, block + 43200, block + 43200))
+        self.assertEqual([r["id"] for r in names], ["C1"])
+        self.assertEqual({r["channel_id"] for r in rows}, {"C1"})
+        requests = [f for c, f in self.client.calls if c == "search_epg"]
+        self.assertEqual([el.text for el in requests[-1]["channels_ids"]], ["C1"])
+        names, rows, *_ = await self.guide.timeline(block, ["C1", "C2"])
+        self.assertEqual({r["id"] for r in names}, {"C1", "C2"})
+        self.assertEqual({r["channel_id"] for r in rows}, {"C1", "C2"})
+        for ids in ([], ["C1", "C1"], ["R"], ["unknown"], ["C1"] * 13, "C1"):
+            with self.assertRaises(api.APIError):
+                await self.guide.timeline(block, ids)
+
     async def test_browse_current_programme_paging_and_overlap(self):
         future = NOW + 48 * 3600
         self.client.epg = grouped(("C1", [program(), program("P2", "Zukunft", NOW+100),

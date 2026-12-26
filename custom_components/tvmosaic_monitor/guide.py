@@ -19,7 +19,9 @@ GUIDE_LIMIT = 1000
 GUIDE_FALLBACK_DAYS = 28
 GUIDE_WINDOW = 24 * 3600
 GUIDE_BROWSE_WINDOW = 48 * 3600
-GUIDE_TIMELINE_WINDOW = 6 * 3600
+GUIDE_TIMELINE_WINDOW = 6 * 3600  # legacy clients
+GUIDE_TIMELINE_BLOCK = 12 * 3600
+GUIDE_TIMELINE_CHANNELS = 12
 GUIDE_TIMELINE_LIMIT = 4000
 GUIDE_TIMEOUT = 45
 MAX_MARGIN = 120
@@ -82,7 +84,7 @@ def parse_guide(channels, epg, query, scope, now, limit=GUIDE_LIMIT,
     rows, seen, raw_count = [], set(), 0
     for group in epg.findall("channel_epg"):
         cid = group.findtext("channel_id")
-        if channel_id is not None and cid != channel_id:
+        if channel_id is not None and cid not in ([channel_id] if isinstance(channel_id, str) else channel_id):
             continue
         for program in group.findall("dvblink_epg/program"):
             raw_count += 1
@@ -201,7 +203,8 @@ class GuideManager:
         if channel_id is None:
             return {}
         ids = ET.Element("channels_ids")
-        ET.SubElement(ids, "channel_id").text = channel_id
+        for cid in ([channel_id] if isinstance(channel_id, str) else channel_id):
+            ET.SubElement(ids, "channel_id").text = cid
         return {"channels_ids": ids}
 
     async def channels(self):
@@ -247,15 +250,25 @@ class GuideManager:
             self.mark_scheduled(ordered, keys)
             return ordered, start, end, end if end < horizon else None
 
-    async def timeline(self, start=None):
-        """Read a small all-channel window, including names with no EPG."""
+    async def timeline(self, start=None, channel_ids=None):
+        """Read a bounded twelve-hour block for at most twelve TV channels.
+
+        Old clients without channel_ids keep the six-hour contract.
+        """
+        if channel_ids is not None and (not isinstance(channel_ids, list) or
+                not 1 <= len(channel_ids) <= GUIDE_TIMELINE_CHANNELS or
+                any(not isinstance(cid, str) or not cid for cid in channel_ids) or
+                len(set(channel_ids)) != len(channel_ids)):
+            raise APIError("Ungültige Sendergruppe.")
         now = int(time.time())
-        earliest = now // 1800 * 1800
+        window = GUIDE_TIMELINE_BLOCK if channel_ids is not None else GUIDE_TIMELINE_WINDOW
+        step = GUIDE_TIMELINE_BLOCK if channel_ids is not None else 1800
+        earliest = now // step * step
         horizon = now + GUIDE_FALLBACK_DAYS * 86400
         if start is not None and (type(start) is not int or start >= horizon):
             raise APIError("Programmübersicht ist auf die nächsten 28 Tage begrenzt.")
         start = max(earliest, start if start is not None else earliest)
-        end = min(start + GUIDE_TIMELINE_WINDOW, horizon)
+        end = min(start + window, horizon)
         async with self.search_lock:
             channels = await self.client.request("get_channels")
             names = sorted(
@@ -263,6 +276,10 @@ class GuideManager:
                   "number": number(c.findtext("channel_number"))}
                  for cid, c in channel_index(channels).items()],
                 key=lambda r: (r["number"] is None, r["number"] or 0, r["name"].casefold(), r["id"]))
+            if channel_ids is not None:
+                if not set(channel_ids) <= {row["id"] for row in names}:
+                    raise APIError("Mindestens ein TV-Sender ist nicht verfügbar.")
+                names = [row for row in names if row["id"] in channel_ids]
             try:
                 keys = active_epg_schedule_keys(await self.client.request("get_schedules"))
             except AuthError:
@@ -272,9 +289,9 @@ class GuideManager:
             rows = {}
             try:
                 async with asyncio.timeout(GUIDE_TIMEOUT):
-                    async for epg in self.read_window(start, end):
+                    async for epg in self.read_window(start, end, channel_ids):
                         matches, _ = parse_guide(channels, epg, None, "all", start,
-                                                 GUIDE_TIMELINE_LIMIT + 1, None, start, end)
+                                                 GUIDE_TIMELINE_LIMIT + 1, channel_ids, start, end)
                         rows.update((row["id"], row) for row in matches)
                         if len(rows) > GUIDE_TIMELINE_LIMIT:
                             raise APIError("Zu viele Sendungen im Zeitfenster.")

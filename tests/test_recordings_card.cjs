@@ -1021,44 +1021,83 @@ const actionsOf=()=>card.shadowRoot.find(el=>el.className==='confirm-actions').c
   assert.equal(mobile.tabs.has('timeline'),false);assert.equal(mobile.tabs.get('series').textContent,'Serien');assert.equal(mobile.tabs.get('epg').textContent,'EPG');
   console.log('Mobile dashboard: isolated preferences and tabs, compact list paging, search and sort, large targets, per-row and batch actions, live/EPG recording and series actions verified.');
   }
-  // Desktop-only horizontal programme guide and persistent row-count settings.
+  // Desktop guide: bounded width, cached 12-hour channel batches, stable
+  // DOM and viewport, exact recording matches, series pivot and migration.
   {
     const clock=Math.floor(Date.now()/1800000)*1800,card=new Card(),calls=[];
+    const channels=Array.from({length:25},(_,i)=>({id:'c'+i,name:i===0?'ZDF':'Sender '+i,number:i+1}));
+    const programme={id:'epg:p',channel_id:'c0',channel:'ZDF',program_id:'p',title:'Testserie',genre_flags:['documentary'],start:clock+3600,end:clock+5400,series_capable:true,scheduled:true};
+    const timer={id:'real-timer',title:programme.title,channel:programme.channel,start:programme.start,can_cancel:true,recording_start:programme.start};
+    const other={...programme,id:'epg:q',program_id:'q',start:clock+86400,end:clock+88200,scheduled:false};
+    const activeProgramme={...programme,id:'epg:active',program_id:'active',title:'Aktive Sendung',start:clock-60,end:clock+1800,scheduled:false};
+    const activeRecording={id:'real-archive',title:activeProgramme.title,channel:activeProgramme.channel,start:activeProgramme.start,state:0};
     card.setConfig({mode:'timeline',timeline_rows:10,view_id:'horizontal-guide-test'});
     card.isConnected=true;
     card._hass={callWS:async req=>{
       calls.push(req);
+      if(req.action==='channels')return {channels};
       if(req.action==='timeline'){
-        const start=req.start??clock;
-        return {channels:[{id:'one',name:'ZDF',number:2},{id:'empty',name:'Keine Daten',number:23}],
-          rows:[{id:'p',channel_id:'one',program_id:'p',title:'Unbekannter Titel',genre_flags:['documentary'],start:start-60,end:start+1800}],
-          window_start:start,window_end:start+21600,next_start:start+21600};
+        assert.equal(req.start%43200,0);assert.ok(req.channel_ids.length<=12);
+        return {channels:channels.filter(c=>req.channel_ids.includes(c.id)),
+          rows:req.channel_ids.includes('c0')?[programme,activeProgramme]:[],window_start:req.start,window_end:req.start+43200,next_start:req.start+43200};
       }
+      if(req.action==='list')return {rows:req.operation==='cancel'?[timer]:[activeRecording]};
+      if(req.action==='search')return {rows:[programme,other],limited:false,fallback:false};
       if(req.action==='external_list')return {sessions:[{session:'own-vlc',title:'ZDF',readers:1}]};
       if(req.action==='close')return {};
       throw Error('unexpected '+req.action);
     }};
+    const flush=()=>new Promise(resolve=>setImmediate(resolve));
     await card.load(true);
-    assert.equal(calls[0].action,'timeline');
-    assert.equal(card.tableScroll.style.maxHeight,'516px');
+    assert.equal(calls[0].action,'channels');
+    assert.equal(card.tableScroll.style.maxHeight,'612px');
+    assert.equal(card.timelineChannels.length,12);
     assert.ok(card.shadowRoot.find(el=>el.textContent==='Keine Programmdaten'));
-    const programme=card.shadowRoot.find(el=>el.className==='timeline-program');
-    assert.equal(programme.style.borderLeftColor,'#159b99');
-    assert.equal(programme.style.left,'0px');
+    const button=card.shadowRoot.find(el=>el.className==='timeline-program'&&el.title.includes('Testserie'));
+    assert.equal(button.style.borderLeftColor,'#159b99');
+    assert.ok(button.style.left.endsWith('%'));assert.ok(button.style.width.includes('%'));
+    assert.ok(button.find(el=>el.className==='timeline-rec-dot'));assert.equal(card.timelineRecording(programme).row.id,'real-timer');
+    assert.equal(card.timelineRecording(activeProgramme).row.id,'real-archive');
     assert.equal(card.timelineGenre({title:'Tagesschau'}),'news');
     assert.equal(card.timelineGenre({title:'Unbekannt'}),'unknown');
-    const select=card.shadowRoot.find(el=>el.attributes['aria-label']==='Sichtbare Senderzeilen');
-    select.value='5';select.dispatch('change');assert.equal(card.timelineRows,5);
-    assert.equal(card.tableScroll.style.maxHeight,'276px');
-    card.shadowRoot.find(el=>el.textContent==='6 Std. ›').dispatch('click');
-    await new Promise(resolve=>setImmediate(resolve));assert.equal(calls.at(-1).start,clock+21600);
-    card.showExternalControls();await new Promise(resolve=>setImmediate(resolve));
-    const dialog=card.shadowRoot.find(el=>el.className==='player-dialog');
+    assert.equal(card.shadowRoot.find(el=>el.attributes['aria-label']==='Sichtbare Senderzeilen'),undefined);
+    const scroll=card.tableScroll,lane=card.timelineView.lanes.get('c0'),initialStart=card.timelineStart;
+    scroll.scrollTop=127;const firstRequestCount=calls.filter(c=>c.action==='timeline').length;
+    card.timelineView.top.button.dispatch('click');await flush();
+    assert.equal(card.timelineChannels.length,24);assert.equal(card.tableScroll,scroll);assert.equal(card.timelineView.lanes.get('c0'),lane);
+    assert.equal(card.shadowRoot.find(el=>el.className==='timeline-program'&&el.title.includes('Testserie')),button);
+    assert.equal(scroll.scrollTop,127);assert.equal(card.timelineStart,initialStart);
+    assert.equal(calls.filter(c=>c.action==='timeline').length,firstRequestCount*2);
+    card.timelineView.bottom.button.dispatch('click');await flush();assert.equal(card.timelineChannels.length,25);
+    assert.equal(card.timelineView.top.wrap.hidden,true);assert.equal(card.timelineView.bottom.wrap.hidden,true);
+    card.timelineView.forward.dispatch('click');await flush();assert.equal(card.timelineStart,initialStart+21600);
+    const afterForward=calls.filter(c=>c.action==='timeline').length;
+    card.timelineView.back.dispatch('click');await flush();
+    assert.equal(card.timelineStart,initialStart);assert.equal(calls.filter(c=>c.action==='timeline').length,afterForward);
+    assert.equal(card.timelineView.lanes.get('c0'),lane);assert.equal(card.tableScroll,scroll);assert.equal(scroll.scrollTop,127);
+    const gridRows=card.rows;
+    card.showInfo(programme);
+    let dialog=card.shadowRoot.find(el=>el.className==='info-dialog');
+    assert.ok(dialog.find(el=>el.textContent==='Aufnahme stornieren'));
+    dialog.find(el=>el.className==='info-series-search').dispatch('click');await flush();
+    assert.equal(calls.at(-1).action,'search');assert.equal(card.rows,gridRows);
+    dialog.find(el=>el.attributes['aria-label']==='Nächste Sendung').dispatch('click');await flush();
+    assert.ok(dialog.find(el=>el.textContent?.includes(card.date(other.start))));
+    dialog.close();await flush();assert.equal(card.tableScroll,scroll);assert.equal(card.timelineStart,initialStart);
+    card.showInfo(activeProgramme);dialog=card.shadowRoot.find(el=>el.className==='info-dialog');
+    assert.ok(dialog.find(el=>el.textContent==='Aufnahme stoppen'));dialog.close();await flush();
+    card.timelineRecordingSnapshot.rows.push({operation:'cancel',row:{...timer,id:'duplicate'}});
+    assert.equal(card.timelineRecording(programme),null,'Never guess an ambiguous target');
+    card.showInfo(programme);dialog=card.shadowRoot.find(el=>el.className==='info-dialog');
+    assert.equal(dialog.find(el=>el.textContent==='Aufnahme stornieren'),undefined);dialog.close();await flush();
+    card.showExternalControls();await flush();
+    dialog=card.shadowRoot.find(el=>el.className==='player-dialog');
     assert.ok(dialog.find(el=>el.textContent==='ZDF'));
-    dialog.find(el=>el.textContent==='■ Stopp').dispatch('click');await new Promise(resolve=>setImmediate(resolve));
+    dialog.find(el=>el.textContent==='■ Stopp').dispatch('click');await flush();
     assert.equal(calls.find(c=>c.action==='close').session,'own-vlc');dialog.close();
-    const restored=new Card();restored.setConfig({mode:'timeline',view_id:'horizontal-guide-test'});assert.equal(restored.timelineRows,5);
+    const restored=new Card();restored.setConfig({mode:'timeline',view_id:'horizontal-guide-test'});assert.equal(restored.timelineCount,36);
     assert.throws(()=>new (registry.get('tvmosaic-mobile-card'))().setConfig({mode:'timeline'}));
+    console.log('Desktop timeline: 12-hour cache, 12-channel appends, stable nodes/scroll, red REC, exact real IDs, series search and mobile exclusion verified.');
   }
   // Sender timeline: default All channels has no programme query, selected sender
   // immediately loads a chronological 48h window, and scrolling extends it.

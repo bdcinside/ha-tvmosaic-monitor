@@ -23,13 +23,13 @@ grid_options:
   columns: full
 ```
 
-Other modes: `unified`, `live`, `series`, `epg`, `timeline` (desktop), `planned`, `active`, `archive`, `both`, `all`. For the timeline, `timeline_rows` defaults to 8 (3–24). For mobile, choose the mobile card instead of setting screen width manually.
+Other modes: `unified`, `live`, `series`, `epg`, `timeline` (desktop), `planned`, `active`, `archive`, `both`, `all`. The desktop programme guide starts with 12 channels; use the buttons above or below the grid to append 12 more. The old `timeline_rows` setting can be removed (it is ignored). For mobile, choose the mobile card instead.
 
 ## Recordings and EPG
 
 - Filter by scheduled/running/saved, sort columns and search by title, channel or year. Recorded series can be grouped.
 - Open programme information; Previous/Next moves through the current EPG results. **Find all episodes** uses title matching, not an authoritative series ID.
-- EPG search: at least three letters/digits for all channels; choose a specific channel to browse its programme. Search scope can cover title, description or both. The desktop guide shows six hours per window.
+- EPG search: at least three letters/digits for all channels; choose a specific channel to browse its programme. Search scope can cover title, description or both. The desktop guide fits six hours within the card width. Use the arrows, Now or a date to move through time; no horizontal scrollbar is needed. The card fetches 12-hour blocks for each loaded group of channels and caches them for up to ten minutes in memory. Vertical scroll and loaded channels are retained while navigating. Refresh clears the cache. A red REC marker indicates a scheduled or observed active recording. Click a programme for information, recording and (if a series is identified) **Find all episodes**. Stop/cancel is shown only if a real, unique server recording matches the channel, title and start; both confirmation steps and permissions still apply. If the match is absent or ambiguous, use the recordings view. The mobile EPG remains unchanged.
 - Recording dialog: pre-roll and post-roll are 3 and 5 minutes by default. Choose a single or series recording where supported. Server acknowledgement is not proof of actual successful recording.
 - Cancel, stop and delete require separate permissions and two confirmations. Check exact affected recordings. Deletion is irreversible; use disposable recordings first.
 

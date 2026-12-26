@@ -2,7 +2,7 @@ name: Release candidate
 on:
   push:
     branches:
-      - release/v1.0.0-rc.2
+      - release/v1.0.0-rc.3
   workflow_dispatch:
 permissions:
   contents: read
@@ -27,13 +27,13 @@ jobs:
           import json
           from pathlib import Path
           p = Path('custom_components/tvmosaic_monitor')
-          assert json.loads((p/'manifest.json').read_text())['version'] == '1.0.0-rc.2'
+          assert json.loads((p/'manifest.json').read_text())['version'] == '1.0.0-rc.3'
           for path in ('translations/de.json','translations/en.json','vendor/LICENSE-hls.txt','vendor/LICENSE-mpegts.txt','vendor/hls-light-1.6.13.js','vendor/mpegts-1.8.2.js'):
               assert (p/path).is_file(), path
           PY
   prerelease:
     needs: test
-    if: github.ref == 'refs/heads/release/v1.0.0-rc.2'
+    if: github.ref == 'refs/heads/release/v1.0.0-rc.3'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -43,8 +43,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view v1.0.0-rc.2 >/dev/null 2>&1; then
+          if gh release view v1.0.0-rc.3 >/dev/null 2>&1; then
             echo "Pre-release already exists; not overwriting it."
           else
-            gh release create v1.0.0-rc.2 --target "$GITHUB_SHA" --prerelease --title "TV Mosaic Monitor 1.0.0-rc.2" --notes-file docs/release-1.0.0-rc.2.md
+            gh release create v1.0.0-rc.3 --target "$GITHUB_SHA" --prerelease --title "TV Mosaic Monitor 1.0.0-rc.3" --notes-file docs/release-1.0.0-rc.3.md
           fi

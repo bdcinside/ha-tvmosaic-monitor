@@ -4,14 +4,14 @@
 
 Unabhängige Community-Integration für TV Mosaic Community Edition (CE), vorgesehen für die private Nutzung im Heimnetz. Sie kombiniert lokale Serverüberwachung, EPG, Aufnahmen und Wiedergabe in Home Assistant.
 
-**Release Candidate: 1.0.0-rc.2.** Experimentelle Software, unentgeltlich und ohne Gewährleistung, Garantie oder Supportzusage bereitgestellt. Nutzung auf eigenes Risiko. Soweit gesetzlich zulässig, übernehmen Autor und Rechteinhaber keine Haftung für Schäden oder Datenverlust; zwingende gesetzliche Haftung bleibt unberührt. Wichtige Aufnahmen sichern; Stornieren, Stoppen und Löschen zuerst nur mit entbehrlichen Testaufnahmen erproben. Es gilt die [MIT-Lizenz](LICENSE) einschließlich [Drittanbieterhinweisen](THIRD_PARTY_NOTICES.md). Die beabsichtigte private Nutzung ist eine Empfehlung, keine zusätzliche Beschränkung der MIT-Lizenz.
+**Release Candidate: 1.0.0-rc.3.** Experimentelle Software, unentgeltlich und ohne Gewährleistung, Garantie oder Supportzusage bereitgestellt. Nutzung auf eigenes Risiko. Soweit gesetzlich zulässig, übernehmen Autor und Rechteinhaber keine Haftung für Schäden oder Datenverlust; zwingende gesetzliche Haftung bleibt unberührt. Wichtige Aufnahmen sichern; Stornieren, Stoppen und Löschen zuerst nur mit entbehrlichen Testaufnahmen erproben. Es gilt die [MIT-Lizenz](LICENSE) einschließlich [Drittanbieterhinweisen](THIRD_PARTY_NOTICES.md). Die beabsichtigte private Nutzung ist eine Empfehlung, keine zusätzliche Beschränkung der MIT-Lizenz.
 
 Keine offizielle Verbindung zu DVBLogic, TV Mosaic oder Home Assistant. Die Integration liefert keine Fernsehinhalte, Senderlogos oder Abonnements mit.
 
 ## Funktionen
 
 - Lesende Überwachung von Tunern, Signal, Speicher und EPG.
-- Dashboard mit geplanten, laufenden und gespeicherten Aufnahmen, Live-TV, Serienregeln, EPG-Suche und sechs Stunden umfassender Desktop-Programmübersicht.
+- Dashboard mit geplanten, laufenden und gespeicherten Aufnahmen, Live-TV, Serienregeln, EPG-Suche und sechs Stunden umfassender Desktop-Programmübersicht (12-Stunden-Cache, je 12 Sender zum Nachladen).
 - Für Touchbedienung optimierte mobile Karte sowie separate Tuner- und Speicherkarte.
 - Bewusst ausgelöste Aufnahme- und Serienverwaltung, zweistufige Bestätigung destruktiver Aktionen und individuelle Benutzerrechte.
 - Native oder transcodierte Wiedergabe, optional VLC, Kodi/Media-Player und Google Cast (abhängig von Server, Endgerät und Browser).
@@ -23,7 +23,7 @@ Voraussetzungen: Home Assistant ab 2026.11 (Marketplace), erreichbarer TV Mosaic
 
 1. Home Assistant und wichtige Aufnahmen sichern.
 2. **Einstellungen → Marketplace → Über Link hinzufügen** öffnen. Repository `https://github.com/bdcinside/ha-tvmosaic-monitor`, Typ **Integration**.
-3. Release Candidate 1.0.0-rc.2 im Versionsdialog auswählen (Vorabversionen gegebenenfalls aktivieren), installieren und Home Assistant neu starten.
+3. Release Candidate 1.0.0-rc.3 im Versionsdialog auswählen (Vorabversionen gegebenenfalls aktivieren), installieren und Home Assistant neu starten.
 4. **Einstellungen → Geräte & Dienste → Integration hinzufügen → TV Mosaic Monitor**. Serveradresse, Port (Standard 9270) und optional Zugangsdaten eingeben.
 5. Browser/App neu laden, Dashboard bearbeiten, **Karte hinzufügen** und nach **TV Mosaic** suchen. Eine der vier Karten auswählen und im visuellen Editor konfigurieren.
 
